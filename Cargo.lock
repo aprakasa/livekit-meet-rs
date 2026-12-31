@@ -1886,8 +1886,10 @@ dependencies = [
 name = "meet-rtc"
 version = "0.1.0"
 dependencies = [
+ "env_logger",
  "futures",
  "livekit",
+ "livekit-api",
  "log",
  "nokhwa",
  "parking_lot",

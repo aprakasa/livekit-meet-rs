@@ -16,6 +16,8 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+env_logger.workspace = true
+livekit-api.workspace = true
 rstest.workspace = true
 
 [lints]
