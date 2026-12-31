@@ -1,0 +1,150 @@
+//! The user's camera, or a test pattern in its place.
+
+use nokhwa::Camera;
+use nokhwa::pixel_format::RgbAFormat;
+use nokhwa::utils::{
+    ApiBackend, CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType,
+    Resolution,
+};
+use tokio::sync::mpsc;
+
+use super::{Capture, CaptureError, PixelOrder, Sink, Ticker, spawn};
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+const FPS: u32 = 30;
+
+/// Something that can be published as the user's camera.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CameraSource {
+    /// A real camera.
+    Device {
+        /// Selects it in the system.
+        index: CameraIndex,
+        /// The system's name for it.
+        name: String,
+    },
+    /// A moving test picture, for machines without a camera.
+    TestPattern,
+}
+
+impl CameraSource {
+    /// The name to show in a list of cameras.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Device { name, .. } => name,
+            Self::TestPattern => "Test pattern",
+        }
+    }
+}
+
+/// The cameras of this machine, and the test pattern last. Blocks for as long
+/// as the system takes to enumerate its devices.
+#[must_use]
+pub fn list_cameras() -> Vec<CameraSource> {
+    let devices = nokhwa::query(ApiBackend::Auto).unwrap_or_else(|err| {
+        log::warn!("could not list cameras: {err}");
+        Vec::new()
+    });
+    devices
+        .into_iter()
+        .map(|device| CameraSource::Device {
+            index: device.index().clone(),
+            name: device.human_name(),
+        })
+        .chain([CameraSource::TestPattern])
+        .collect()
+}
+
+pub(crate) async fn start(
+    source: CameraSource,
+    failures: mpsc::UnboundedSender<CaptureError>,
+) -> Result<Capture, CaptureError> {
+    spawn("meet-camera", false, failures, move |ready| match source {
+        CameraSource::Device { index, .. } => {
+            let mut camera = open(&index)?;
+            let resolution = camera.resolution();
+            let sink = ready.start(resolution.width(), resolution.height());
+            while !sink.is_stopped() {
+                let image = camera.frame()?.decode_image::<RgbAFormat>()?;
+                let (width, height) = image.dimensions();
+                sink.push(&image, PixelOrder::Rgba, width * 4, width, height);
+            }
+            camera.stop_stream()?;
+            Ok(())
+        }
+        CameraSource::TestPattern => {
+            run_test_pattern(&ready.start(WIDTH, HEIGHT));
+            Ok(())
+        }
+    })
+    .await
+}
+
+/// Opens the camera near 720p30. Which pixel formats a camera offers varies,
+/// so each is tried before settling for whatever it does best.
+fn open(index: &CameraIndex) -> Result<Camera, CaptureError> {
+    let preferred = [FrameFormat::NV12, FrameFormat::MJPEG, FrameFormat::YUYV]
+        .map(|format| {
+            let resolution = Resolution::new(WIDTH, HEIGHT);
+            RequestedFormatType::Closest(CameraFormat::new(resolution, format, FPS))
+        })
+        .into_iter()
+        .chain([RequestedFormatType::AbsoluteHighestFrameRate]);
+
+    let mut last_error = CaptureError::Stopped;
+    for format in preferred {
+        let request = RequestedFormat::new::<RgbAFormat>(format);
+        let opened = Camera::new(index.clone(), request).and_then(|mut camera| {
+            camera.open_stream()?;
+            Ok(camera)
+        });
+        match opened {
+            Ok(camera) => {
+                log::info!("camera opened with {}", camera.camera_format());
+                return Ok(camera);
+            }
+            Err(err) => last_error = err.into(),
+        }
+    }
+    Err(last_error)
+}
+
+fn run_test_pattern(sink: &Sink) {
+    let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    let mut ticker = Ticker::new(FPS);
+    let mut tick = 0;
+    while !sink.is_stopped() {
+        draw_test_pattern(&mut pixels, tick);
+        sink.push(&pixels, PixelOrder::Rgba, WIDTH * 4, WIDTH, HEIGHT);
+        tick += 1;
+        ticker.wait();
+    }
+}
+
+/// Colour bars with a white line sweeping across them.
+fn draw_test_pattern(pixels: &mut [u8], tick: u32) {
+    const BARS: [[u8; 4]; 7] = [
+        [191, 191, 191, 255],
+        [191, 191, 0, 255],
+        [0, 191, 191, 255],
+        [0, 191, 0, 255],
+        [191, 0, 191, 255],
+        [191, 0, 0, 255],
+        [0, 0, 191, 255],
+    ];
+    let line = tick * 8 % WIDTH;
+    let row: Vec<u8> = (0..WIDTH)
+        .flat_map(|x| {
+            if x.abs_diff(line) < 6 {
+                [255; 4]
+            } else {
+                BARS[x as usize * BARS.len() / WIDTH as usize]
+            }
+        })
+        .collect();
+    for target in pixels.chunks_exact_mut(row.len()) {
+        target.copy_from_slice(&row);
+    }
+}
