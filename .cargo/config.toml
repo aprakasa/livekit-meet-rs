@@ -1,0 +1,10 @@
+# webrtc-sys targets NTDDI_WIN11_GE, which Windows SDKs before 10.0.26100 do not
+# define. The SDK headers then take it for 0 and hide most of their API. This is
+# the newer SDK's own definition, so it is harmless there.
+[env]
+CXXFLAGS_x86_64_pc_windows_msvc = "/DNTDDI_WIN11_GE=0x0A000010"
+
+# LiveKit's prebuilt WebRTC links the C runtime statically, and all code in a
+# program has to agree on that.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
