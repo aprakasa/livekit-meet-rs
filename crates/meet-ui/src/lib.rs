@@ -5,3 +5,8 @@
 
 pub mod grid;
 pub mod theme;
+mod tile;
+mod video;
+
+pub use tile::{ParticipantTile, TileKind};
+pub use video::{VideoFit, VideoView};
