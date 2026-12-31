@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+meet-core = { path = "crates/meet-core" }
+meet-rtc = { path = "crates/meet-rtc" }
+meet-ui = { path = "crates/meet-ui" }
+
+# UI. gpui-component pins an exact gpui release, so bump these together.
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui-component = "1.2.0"
+gpui-kit-assets = "1.2.0"
+
+# LiveKit
+livekit = { version = "0.15.0", features = ["rustls-tls-native-roots"] }
+livekit-api = { version = "0.12.3", features = ["rustls-tls-native-roots"] }
+livekit-protocol = "0.13.0"
+
+# General
+anyhow = "1"
+axum = "0.8.9"
+env_logger = "0.11"
+futures = "0.3"
+image = { version = "0.25", default-features = false }
+log = "0.4"
+parking_lot = "0.12"
+percent-encoding = "2"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+url = "2"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+# Dependencies stay optimised in dev builds: software video conversion and
+# WebRTC glue are unusably slow at opt-level 0.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
