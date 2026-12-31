@@ -1,5 +1,7 @@
 //! Logic shared by the desktop app and the API server.
 
+#![deny(missing_docs)]
+
 mod link;
 mod region;
 mod wire;

@@ -1,13 +1,20 @@
-use serde::{Deserialize, Serialize};
+//! What the desktop app and the API server say to each other.
+
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 
 /// Response of `GET /api/connection-details`, identical to LiveKit Meet's.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionDetails {
+    /// The LiveKit server to connect to.
     pub server_url: String,
+    /// The room the token is for.
     pub room_name: String,
+    /// The name others will see.
     pub participant_name: String,
+    /// The join token, a secret of this participant.
     pub participant_token: String,
 }
 
@@ -37,16 +44,20 @@ mod tests {
     }
 
     #[test]
-    fn uses_the_web_field_names() {
-        let json = serde_json::to_value(details()).expect("serializes");
-        assert_eq!(json["serverUrl"], "wss://example.com");
-        assert_eq!(json["roomName"], "abcd-1234");
-        assert_eq!(json["participantName"], "Ayu");
-        assert_eq!(json["participantToken"], "secret-token");
+    fn serialize_should_use_the_web_field_names() {
+        assert_eq!(
+            serde_json::to_value(details()).expect("serializes"),
+            serde_json::json!({
+                "serverUrl": "wss://example.com",
+                "roomName": "abcd-1234",
+                "participantName": "Ayu",
+                "participantToken": "secret-token",
+            })
+        );
     }
 
     #[test]
-    fn debug_hides_the_token() {
+    fn debug_should_hide_the_token() {
         assert!(!format!("{:?}", details()).contains("secret-token"));
     }
 }

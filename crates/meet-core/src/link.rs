@@ -1,3 +1,8 @@
+//! Meeting codes and the links that carry them.
+
+use std::borrow::Cow;
+use std::fmt;
+
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use rand::Rng;
 use url::Url;
@@ -14,12 +19,16 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
+/// Why some input is not a meeting link. The messages are fit for the user.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum LinkError {
+    /// The input is blank.
     #[error("enter a meeting code or link")]
     Empty,
+    /// The input is a URL or path without a room.
     #[error("this link does not point to a meeting")]
     NotAMeeting,
+    /// The percent-encoding does not decode to UTF-8.
     #[error("the link contains invalid characters")]
     Encoding,
 }
@@ -28,8 +37,20 @@ pub enum LinkError {
 /// it travels in the URL fragment and is never sent to a server.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MeetingLink {
+    /// The room's name on the LiveKit server.
     pub room: String,
+    /// The shared encryption key; `None` for an unencrypted meeting.
     pub passphrase: Option<String>,
+}
+
+/// Keeps the passphrase out of logs.
+impl fmt::Debug for MeetingLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MeetingLink")
+            .field("room", &self.room)
+            .field("is_encrypted", &self.passphrase.is_some())
+            .finish()
+    }
 }
 
 impl MeetingLink {
@@ -43,6 +64,19 @@ impl MeetingLink {
 
     /// Accepts a bare code (`abcd-1234`), a code with a passphrase
     /// (`abcd-1234#secret`) or a LiveKit Meet link (`https://…/rooms/abcd-1234#secret`).
+    ///
+    /// # Errors
+    /// Returns a [`LinkError`] when the input is blank, names no room or is
+    /// not valid UTF-8 once decoded.
+    ///
+    /// # Examples
+    /// ```
+    /// use meet_core::MeetingLink;
+    ///
+    /// let link = MeetingLink::parse("https://meet.example.com/rooms/abcd-1234#secret")?;
+    /// assert_eq!(link.room, "abcd-1234");
+    /// # Ok::<(), meet_core::LinkError>(())
+    /// ```
     pub fn parse(input: &str) -> Result<Self, LinkError> {
         let input = input.trim();
         if input.is_empty() {
@@ -76,6 +110,7 @@ impl MeetingLink {
     }
 
     /// The shareable link, in the same shape the web app uses.
+    #[must_use]
     pub fn to_url(&self, base_url: &str) -> String {
         let mut url = format!(
             "{}/rooms/{}",
@@ -93,20 +128,24 @@ impl MeetingLink {
 fn decode(value: &str) -> Result<String, LinkError> {
     percent_decode_str(value)
         .decode_utf8()
-        .map(|value| value.into_owned())
+        .map(Cow::into_owned)
         .map_err(|_| LinkError::Encoding)
 }
 
 /// A room id such as `k3f9-x0ab`.
+#[must_use]
 pub fn generate_room_id() -> String {
     format!("{}-{}", random_string(4), random_string(4))
 }
 
+/// A new end-to-end encryption key, as long as the web app's.
+#[must_use]
 pub fn generate_passphrase() -> String {
     random_string(64)
 }
 
 /// Random lowercase letters and digits from a cryptographically secure source.
+#[must_use]
 pub fn random_string(length: usize) -> String {
     const CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut rng = rand::rng();
@@ -117,6 +156,8 @@ pub fn random_string(length: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn link(room: &str, passphrase: Option<&str>) -> MeetingLink {
@@ -126,47 +167,56 @@ mod tests {
         }
     }
 
-    #[track_caller]
-    fn check(input: &str, expected: Result<MeetingLink, LinkError>) {
-        assert!(MeetingLink::parse(input) == expected, "{input:?}");
+    #[rstest]
+    #[case::bare_code(" abcd-1234 ", link("abcd-1234", None))]
+    #[case::code_with_passphrase("abcd-1234#s%20x", link("abcd-1234", Some("s x")))]
+    #[case::web_link(
+        "https://meet.example.com/rooms/abcd-1234?hq=true#pass",
+        link("abcd-1234", Some("pass"))
+    )]
+    #[case::empty_fragment("https://x.test/rooms/my%20room#", link("my room", None))]
+    fn parse_should_accept(#[case] input: &str, #[case] expected: MeetingLink) {
+        assert_eq!(MeetingLink::parse(input), Ok(expected));
     }
 
-    #[test]
-    fn parses_codes_and_links() {
-        check(" abcd-1234 ", Ok(link("abcd-1234", None)));
-        check("abcd-1234#s%20x", Ok(link("abcd-1234", Some("s x"))));
-        check(
-            "https://meet.example.com/rooms/abcd-1234?hq=true#pass",
-            Ok(link("abcd-1234", Some("pass"))),
+    #[rstest]
+    #[case::blank("  ", LinkError::Empty)]
+    #[case::link_without_rooms("https://example.com/", LinkError::NotAMeeting)]
+    #[case::link_without_a_room_name("https://example.com/rooms/", LinkError::NotAMeeting)]
+    #[case::path("a/b", LinkError::NotAMeeting)]
+    #[case::invalid_utf8("%ff", LinkError::Encoding)]
+    fn parse_should_reject(#[case] input: &str, #[case] expected: LinkError) {
+        assert_eq!(MeetingLink::parse(input), Err(expected));
+    }
+
+    #[rstest]
+    #[case::plain(link("abcd-1234", None))]
+    #[case::special_characters(link("ruang rapat", Some("a#b/c ?é")))]
+    #[case::generated(MeetingLink::generate(true))]
+    fn to_url_should_round_trip_through_parse(#[case] link: MeetingLink) {
+        assert_eq!(
+            MeetingLink::parse(&link.to_url("http://localhost:3000/")),
+            Ok(link)
         );
-        check("https://x.test/rooms/my%20room#", Ok(link("my room", None)));
     }
 
     #[test]
-    fn rejects_other_input() {
-        check("  ", Err(LinkError::Empty));
-        check("https://example.com/", Err(LinkError::NotAMeeting));
-        check("https://example.com/rooms/", Err(LinkError::NotAMeeting));
-        check("a/b", Err(LinkError::NotAMeeting));
-        check("%ff", Err(LinkError::Encoding));
+    fn debug_should_hide_the_passphrase() {
+        let debug = format!("{:?}", link("room", Some("hunter2")));
+        assert!(!debug.contains("hunter2"), "{debug}");
     }
 
     #[test]
-    fn links_round_trip() {
-        for link in [
-            link("abcd-1234", None),
-            link("ruang rapat", Some("a#b/c ?é")),
-            MeetingLink::generate(true),
-        ] {
-            check(&link.to_url("http://localhost:3000/"), Ok(link));
-        }
-    }
-
-    #[test]
-    fn room_ids_have_the_web_format() {
+    fn generate_room_id_should_have_the_web_format() {
         let id = generate_room_id();
-        let (left, right) = id.split_once('-').expect("has a dash");
-        assert_eq!((left.len(), right.len()), (4, 4));
-        assert_ne!(id, generate_room_id());
+        let lengths = id
+            .split_once('-')
+            .map(|(left, right)| (left.len(), right.len()));
+        assert_eq!(lengths, Some((4, 4)), "{id}");
+    }
+
+    #[test]
+    fn generate_room_id_should_not_repeat() {
+        assert_ne!(generate_room_id(), generate_room_id());
     }
 }
