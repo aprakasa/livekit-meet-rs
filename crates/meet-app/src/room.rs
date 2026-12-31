@@ -1,0 +1,667 @@
+//! The meeting itself.
+
+use std::collections::HashMap;
+
+use gpui::{
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
+    prelude::FluentBuilder, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::notification::Notification;
+use gpui_component::{Disableable, WindowExt};
+use gpui_kit_assets::IconName;
+
+use meet_core::MeetingLink;
+use meet_rtc::{
+    AudioDevice, AudioDevices, CameraSource, ChatEntry, Command, JoinRequest, Meeting,
+    MeetingEvent, ParticipantView, ScreenSource, Snapshot, Status, VideoFeed,
+};
+use meet_ui::{ParticipantTile, TileKind, VideoFit, VideoView, grid, theme};
+
+use crate::api::Services;
+use crate::pre_join::Ticket;
+
+const CHAT_WIDTH: f32 = 320.;
+const HEADER_HEIGHT: f32 = 48.;
+const CONTROLS_HEIGHT: f32 = 72.;
+const STRIP_WIDTH: f32 = 220.;
+const GAP: f32 = 8.;
+
+actions!(meet, [ToggleMicrophone, ToggleCamera]);
+
+#[cfg(target_os = "macos")]
+const SHORTCUTS: [&str; 2] = ["cmd-shift-a", "cmd-shift-v"];
+#[cfg(not(target_os = "macos"))]
+const SHORTCUTS: [&str; 2] = ["ctrl-shift-a", "ctrl-shift-v"];
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+/// The shortcuts of the web app.
+fn key_bindings() -> [KeyBinding; 2] {
+    let [microphone, camera] = SHORTCUTS;
+    [
+        KeyBinding::new(microphone, ToggleMicrophone, Some("Room")),
+        KeyBinding::new(camera, ToggleCamera, Some("Room")),
+    ]
+}
+/// Emitted once the meeting is over; without an `error` the user left.
+pub struct RoomClosed {
+    pub error: Option<SharedString>,
+}
+
+pub struct RoomView {
+    services: Services,
+    meeting: Meeting,
+    link: Option<MeetingLink>,
+    is_encrypted: bool,
+    status: Status,
+    snapshot: Snapshot,
+    videos: HashMap<u64, Entity<VideoView>>,
+    camera: Option<CameraSource>,
+    cameras: Vec<CameraSource>,
+    audio_devices: AudioDevices,
+    screens: Vec<ScreenSource>,
+    chat: Vec<ChatEntry>,
+    chat_input: Entity<InputState>,
+    chat_scroll: ScrollHandle,
+    is_chat_open: bool,
+    unread: usize,
+    recording_request: Option<Task<()>>,
+    focus: FocusHandle,
+    _events: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<RoomClosed> for RoomView {}
+
+impl RoomView {
+    pub fn new(
+        services: Services,
+        ticket: Ticket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let is_encrypted = ticket.passphrase.is_some();
+        let (meeting, mut events) = Meeting::join(
+            &services.runtime,
+            JoinRequest {
+                server_url: ticket.server_url,
+                token: ticket.token,
+                passphrase: ticket.passphrase,
+                microphone: ticket.microphone,
+                camera: ticket.camera.clone().filter(|_| ticket.camera_on),
+            },
+        );
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                let handled = this.update_in(cx, |this, window, cx| {
+                    this.on_event(event, window, cx);
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let chat_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send a message"));
+        let on_enter = cx.subscribe_in(&chat_input, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.send_chat(window, cx);
+            }
+        });
+        // Say goodbye when the window closes, or the others see a frozen tile
+        // until the server notices.
+        let on_quit = cx.on_app_quit(|this, _| {
+            this.meeting.send(Command::Leave);
+            this.meeting.closed()
+        });
+
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut this = Self {
+            services,
+            meeting,
+            link: ticket.link,
+            is_encrypted,
+            status: Status::Connecting,
+            snapshot: Snapshot::default(),
+            videos: HashMap::new(),
+            camera: ticket.camera,
+            cameras: ticket.cameras,
+            audio_devices: AudioDevices::default(),
+            screens: Vec::new(),
+            chat: Vec::new(),
+            chat_input,
+            chat_scroll: ScrollHandle::new(),
+            is_chat_open: false,
+            unread: 0,
+            recording_request: None,
+            focus,
+            _events: events,
+            _subscriptions: vec![on_enter, on_quit],
+        };
+        this.refresh_screens(cx);
+        this
+    }
+
+    fn on_event(&mut self, event: MeetingEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            MeetingEvent::Status(status) => self.status = status,
+            MeetingEvent::Snapshot(snapshot) => {
+                if snapshot.is_recording && !self.snapshot.is_recording {
+                    let note = Notification::info("This meeting is being recorded");
+                    window.push_notification(note, cx);
+                }
+                self.snapshot = snapshot;
+                self.sync_videos(window, cx);
+            }
+            MeetingEvent::AudioDevices(devices) => self.audio_devices = devices,
+            MeetingEvent::Chat(entry) => {
+                if !self.is_chat_open && !entry.is_local {
+                    self.unread += 1;
+                }
+                self.chat.push(entry);
+                self.chat_scroll.scroll_to_bottom();
+            }
+            MeetingEvent::Warning(message) => {
+                window.push_notification(Notification::warning(message), cx);
+            }
+            MeetingEvent::Ended { error } => cx.emit(RoomClosed {
+                error: error.map(Into::into),
+            }),
+        }
+        cx.notify();
+    }
+
+    /// Keeps exactly one view per feed, so that videos survive layout changes.
+    fn sync_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let feeds: Vec<(VideoFeed, VideoFit)> = self
+            .snapshot
+            .participants
+            .iter()
+            .flat_map(|participant| {
+                let camera = participant.camera.clone().map(|f| (f, VideoFit::Cover));
+                let screen = participant.screen.clone().map(|f| (f, VideoFit::Contain));
+                camera.into_iter().chain(screen)
+            })
+            .collect();
+        self.videos
+            .retain(|id, _| feeds.iter().any(|(feed, _)| feed.id() == *id));
+        for (feed, fit) in feeds {
+            self.videos
+                .entry(feed.id())
+                .or_insert_with(|| cx.new(|cx| VideoView::new(feed, fit, window, cx)));
+        }
+    }
+
+    fn toggle_microphone(&mut self) {
+        let on = !self.snapshot.local.microphone;
+        self.meeting.send(Command::SetMicrophone(on));
+    }
+
+    fn toggle_camera(&mut self) {
+        let camera = self.camera.clone().filter(|_| !self.snapshot.local.camera);
+        self.meeting.send(Command::SetCamera(camera));
+    }
+
+    fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.chat_input.read(cx).value().trim().to_owned();
+        if text.is_empty() || self.status == Status::Connecting {
+            return;
+        }
+        self.meeting.send(Command::SendChat(text));
+        self.chat_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_chat_open = !self.is_chat_open;
+        self.unread = 0;
+        if self.is_chat_open {
+            self.chat_scroll.scroll_to_bottom();
+            self.chat_input
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let token = self.meeting.token();
+        let on = !self.snapshot.is_recording;
+        self.recording_request = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = services.set_recording(on, &token).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.recording_request = None;
+                if let Err(err) = result {
+                    window.push_notification(Notification::error(err.to_string()), cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn copy_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(link) = &self.link {
+            let url = link.to_url(&self.services.api_url);
+            cx.write_to_clipboard(ClipboardItem::new_string(url));
+            window.push_notification(Notification::success("Meeting link copied"), cx);
+        }
+    }
+
+    /// Windows come and go, so the list is read again whenever it may be needed.
+    fn refresh_screens(&mut self, cx: &mut Context<Self>) {
+        let listing = self.services.runtime.spawn_blocking(meet_rtc::list_screens);
+        cx.spawn(async move |this, cx| {
+            let screens = listing.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.screens = screens;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn tile(&self, participant: &ParticipantView, kind: TileKind) -> ParticipantTile {
+        let feed = match kind {
+            TileKind::Camera => &participant.camera,
+            TileKind::Screen => &participant.screen,
+        };
+        let video = feed
+            .as_ref()
+            .and_then(|feed| self.videos.get(&feed.id()).cloned());
+        ParticipantTile::new(participant, kind, video)
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match &self.link {
+            Some(link) => link.room.clone(),
+            None => "Custom server".to_owned(),
+        };
+        let status = match self.status {
+            Status::Connecting => Some("Connecting…"),
+            Status::Reconnecting => Some("Reconnecting…"),
+            Status::Connected => None,
+        };
+        div()
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(title)
+            .when(self.link.is_some(), |this| {
+                this.child(
+                    Button::new("copy-link")
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .tooltip("Copy meeting link")
+                        .on_click(cx.listener(|this, _, window, cx| this.copy_link(window, cx))),
+                )
+            })
+            .when(self.is_encrypted, |this| {
+                this.child(pill("Encrypted", theme::border()))
+            })
+            .when(self.snapshot.is_recording, |this| {
+                this.child(pill("Recording", theme::danger()))
+            })
+            .children(status.map(|status| pill(status, theme::border())))
+    }
+
+    fn stage(&self, window: &Window) -> AnyElement {
+        let participants = &self.snapshot.participants;
+        let cameras = participants
+            .iter()
+            .map(|participant| self.tile(participant, TileKind::Camera));
+        let mut screens = participants
+            .iter()
+            .filter(|participant| participant.screen.is_some())
+            .map(|participant| self.tile(participant, TileKind::Screen));
+
+        // A shared screen takes the stage and everyone else moves to the side.
+        if let Some(screen) = screens.next() {
+            let strip = screens.chain(cameras).map(|tile| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(px(STRIP_WIDTH * 9. / 16.))
+                    .child(tile)
+            });
+            return div()
+                .size_full()
+                .flex()
+                .gap(px(GAP))
+                .child(div().flex_1().min_w_0().child(screen))
+                .child(
+                    div()
+                        .id("strip")
+                        .w(px(STRIP_WIDTH))
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(GAP))
+                        .overflow_y_scroll()
+                        .children(strip),
+                )
+                .into_any_element();
+        }
+
+        let viewport = window.viewport_size();
+        let chat_width = if self.is_chat_open { CHAT_WIDTH } else { 0. };
+        let layout = grid::arrange(
+            participants.len(),
+            viewport.width.as_f32() - chat_width - 2. * GAP,
+            viewport.height.as_f32() - HEADER_HEIGHT - CONTROLS_HEIGHT,
+            GAP,
+        );
+        let tiles = cameras.map(|tile| {
+            div()
+                .w(px(layout.tile_width))
+                .h(px(layout.tile_height))
+                .child(tile)
+        });
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    // A pixel to spare, or rounding could wrap a row early.
+                    .w(px(layout.row_width + 1.))
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(GAP))
+                    .children(tiles),
+            )
+            .into_any_element()
+    }
+    fn chat_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let messages = self.chat.iter().map(|entry| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::muted_text())
+                        .child(if entry.is_local {
+                            "You".to_owned()
+                        } else {
+                            entry.sender.clone()
+                        }),
+                )
+                .child(div().text_size(px(14.)).child(entry.text.clone()))
+        });
+        div()
+            .w(px(CHAT_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .id("messages")
+                    .track_scroll(&self.chat_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .children(messages),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .child(div().flex_1().child(Input::new(&self.chat_input)))
+                    .child(
+                        Button::new("send")
+                            .icon(IconName::Send)
+                            .tooltip("Send")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.send_chat(window, cx)),
+                            ),
+                    ),
+            )
+    }
+
+    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let local = self.snapshot.local;
+        let is_ready = self.status != Status::Connecting;
+        let is_recording = self.snapshot.is_recording;
+        let chat_label = match self.unread {
+            0 => "Chat".to_owned(),
+            unread => format!("Chat ({unread})"),
+        };
+        div()
+            .h(px(CONTROLS_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(
+                Button::new("microphone")
+                    .icon(if local.microphone {
+                        IconName::Mic
+                    } else {
+                        IconName::MicOff
+                    })
+                    .label("Microphone")
+                    .tooltip(SHORTCUTS[0])
+                    .disabled(!is_ready)
+                    .on_click(cx.listener(|this, _, _, _| this.toggle_microphone())),
+            )
+            .child(self.audio_menu(cx))
+            .child(
+                Button::new("camera")
+                    .icon(if local.camera {
+                        IconName::Video
+                    } else {
+                        IconName::VideoOff
+                    })
+                    .label("Camera")
+                    .tooltip(SHORTCUTS[1])
+                    .disabled(!is_ready || self.camera.is_none())
+                    .on_click(cx.listener(|this, _, _, _| this.toggle_camera())),
+            )
+            .child(self.camera_menu(cx))
+            .child(self.screen_button(is_ready, cx))
+            .child(
+                Button::new("chat")
+                    .icon(IconName::MessageSquare)
+                    .label(chat_label)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
+            )
+            // An encrypted meeting cannot be recorded: the server has no key.
+            .when(self.link.is_some() && !self.is_encrypted, |this| {
+                this.child(
+                    Button::new("record")
+                        .label(if is_recording {
+                            "Stop recording"
+                        } else {
+                            "Record"
+                        })
+                        .loading(self.recording_request.is_some())
+                        .disabled(!is_ready || self.recording_request.is_some())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_recording(window, cx)),
+                        ),
+                )
+            })
+            .child(
+                Button::new("leave")
+                    .danger()
+                    .icon(IconName::PhoneOff)
+                    .label("Leave")
+                    .on_click(cx.listener(|this, _, _, _| this.meeting.send(Command::Leave))),
+            )
+    }
+
+    fn audio_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let devices = self.audio_devices.clone();
+        let add = move |menu: PopupMenu,
+                        devices: &[AudioDevice],
+                        command: fn(String) -> Command| {
+            devices.iter().fold(menu, |menu, device| {
+                let this = this.clone();
+                let id = device.id.clone();
+                menu.item(
+                    PopupMenuItem::new(device.name.clone()).on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |this, _| this.meeting.send(command(id.clone())));
+                    }),
+                )
+            })
+        };
+        Button::new("audio-devices")
+            .ghost()
+            .icon(IconName::ChevronUp)
+            .tooltip("Audio devices")
+            .dropdown_menu(move |menu, _, _| {
+                let menu = menu.label("Microphone");
+                let menu = add(menu, &devices.microphones, Command::SelectMicrophone);
+                let menu = menu.separator().label("Speaker");
+                add(menu, &devices.speakers, Command::SelectSpeaker)
+            })
+    }
+
+    fn camera_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let cameras = self.cameras.clone();
+        let selected = self.camera.clone();
+        Button::new("cameras")
+            .ghost()
+            .icon(IconName::ChevronUp)
+            .tooltip("Cameras")
+            .dropdown_menu(move |menu, _, _| {
+                cameras.iter().fold(menu, |menu, camera| {
+                    let this = this.clone();
+                    let choice = camera.clone();
+                    menu.item(
+                        PopupMenuItem::new(camera.name().to_owned())
+                            .checked(selected.as_ref() == Some(camera))
+                            .on_click(move |_, _, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.camera = Some(choice.clone());
+                                    if this.snapshot.local.camera {
+                                        let camera = this.camera.clone();
+                                        this.meeting.send(Command::SetCamera(camera));
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                })
+            })
+    }
+
+    fn screen_button(&self, is_ready: bool, cx: &mut Context<Self>) -> AnyElement {
+        if self.snapshot.local.screen {
+            return Button::new("stop-share")
+                .icon(IconName::ScreenShareOff)
+                .label("Stop sharing")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.meeting.send(Command::ShareScreen(None));
+                    this.refresh_screens(cx);
+                }))
+                .into_any_element();
+        }
+        let this = cx.weak_entity();
+        let screens = self.screens.clone();
+        Button::new("share")
+            .icon(IconName::ScreenShare)
+            .label("Share screen")
+            .disabled(!is_ready)
+            .on_hover(cx.listener(|this, is_hovered, _, cx| {
+                if *is_hovered {
+                    this.refresh_screens(cx);
+                }
+            }))
+            .dropdown_menu(move |menu, _, _| {
+                screens
+                    .iter()
+                    .fold(menu.scrollable(true).max_h(px(360.)), |menu, screen| {
+                        let this = this.clone();
+                        let choice = screen.clone();
+                        menu.item(PopupMenuItem::new(screen.title.clone()).on_click(
+                            move |_, _, cx| {
+                                let command = Command::ShareScreen(Some(choice.clone()));
+                                let _ = this.update(cx, |this, _| this.meeting.send(command));
+                            },
+                        ))
+                    })
+            })
+            .into_any_element()
+    }
+}
+
+fn pill(label: &'static str, color: gpui::Hsla) -> impl IntoElement {
+    div()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(color)
+        .text_size(px(12.))
+        .child(label)
+}
+
+impl Render for RoomView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context("Room")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ToggleMicrophone, _, _| this.toggle_microphone()))
+            .on_action(cx.listener(|this, _: &ToggleCamera, _, _| this.toggle_camera()))
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.header(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .px(px(GAP))
+                            .child(self.stage(window)),
+                    )
+                    .when(self.is_chat_open, |this| this.child(self.chat_panel(cx))),
+            )
+            .child(self.controls(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GPUI panics on a shortcut it cannot parse.
+    #[test]
+    fn key_bindings_should_parse() {
+        assert_eq!(key_bindings().len(), SHORTCUTS.len());
+    }
+}
