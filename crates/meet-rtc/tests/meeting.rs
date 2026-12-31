@@ -14,7 +14,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
 use meet_rtc::{
-    BgraFrame, CameraSource, Command, JoinRequest, Meeting, MeetingEvent, Snapshot, VideoFeed,
+    Background, BgraFrame, CameraSource, Command, JoinRequest, Meeting, MeetingEvent, Snapshot,
+    VideoFeed,
 };
 
 const URL: &str = "ws://127.0.0.1:7880";
@@ -195,6 +196,30 @@ async fn camera_should_disappear_when_turned_off() {
         (is_off && snapshot.participants.len() == 2).then_some(())
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn background_should_change_while_the_camera_is_on() {
+    let ayu = Guest::join("test-background", "Ayu", None).await;
+    let mut budi = Guest::join("test-background", "Budi", None).await;
+    ayu.turn_camera_on();
+    let feed = budi.others_camera().await;
+    see_test_pattern(&feed).await;
+    // The road in this picture is far darker than the test pattern's first bar.
+    ayu.meeting.send(Command::SetBackground(Background::Nature));
+    timeout(PATIENCE, async {
+        loop {
+            let frame = next_frame(&feed).await;
+            let row = (frame.height as usize - 8) * frame.width as usize;
+            let pixel = frame.data.as_chunks::<4>().0[row + frame.width as usize / 2];
+            if pixel[..3].iter().all(|channel| *channel < 80) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the background changes");
 }
 
 #[tokio::test(flavor = "multi_thread")]

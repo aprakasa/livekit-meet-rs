@@ -10,6 +10,8 @@ use tokio::sync::mpsc;
 
 use super::{Capture, CaptureError, PixelOrder, Sink, Ticker, spawn};
 
+use crate::background::{Compositor, SharedBackground};
+
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const FPS: u32 = 30;
@@ -59,6 +61,7 @@ pub fn list_cameras() -> Vec<CameraSource> {
 
 pub(crate) async fn start(
     source: CameraSource,
+    background: SharedBackground,
     failures: mpsc::UnboundedSender<CaptureError>,
 ) -> Result<Capture, CaptureError> {
     spawn("meet-camera", false, failures, move |ready| match source {
@@ -66,18 +69,18 @@ pub(crate) async fn start(
             let mut camera = open(&index)?;
             let resolution = camera.resolution();
             let sink = ready.start(resolution.width(), resolution.height());
+            let mut compositor = Compositor::default();
             while !sink.is_stopped() {
-                let image = camera.frame()?.decode_image::<RgbAFormat>()?;
+                let mut image = camera.frame()?.decode_image::<RgbAFormat>()?;
                 let (width, height) = image.dimensions();
+                let choice = *background.lock();
+                compositor.apply(choice, &mut image, (width, height))?;
                 sink.push(&image, PixelOrder::Rgba, width * 4, width, height);
             }
             camera.stop_stream()?;
             Ok(())
         }
-        CameraSource::TestPattern => {
-            run_test_pattern(&ready.start(WIDTH, HEIGHT));
-            Ok(())
-        }
+        CameraSource::TestPattern => run_test_pattern(&ready.start(WIDTH, HEIGHT), &background),
     })
     .await
 }
@@ -111,16 +114,20 @@ fn open(index: &CameraIndex) -> Result<Camera, CaptureError> {
     Err(last_error)
 }
 
-fn run_test_pattern(sink: &Sink) {
+fn run_test_pattern(sink: &Sink, background: &SharedBackground) -> Result<(), CaptureError> {
+    let mut compositor = Compositor::default();
     let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
     let mut ticker = Ticker::new(FPS);
     let mut tick = 0;
     while !sink.is_stopped() {
         draw_test_pattern(&mut pixels, tick);
+        let choice = *background.lock();
+        compositor.apply(choice, &mut pixels, (WIDTH, HEIGHT))?;
         sink.push(&pixels, PixelOrder::Rgba, WIDTH * 4, WIDTH, HEIGHT);
         tick += 1;
         ticker.wait();
     }
+    Ok(())
 }
 
 /// Colour bars with a white line sweeping across them.

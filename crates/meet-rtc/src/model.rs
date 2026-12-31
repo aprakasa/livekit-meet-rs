@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use crate::background::Background;
 use crate::video::VideoFeed;
 
 /// The state of the connection to the room.
@@ -57,6 +58,8 @@ pub struct LocalMedia {
     pub camera: bool,
     /// Whether a screen or window is shared.
     pub screen: bool,
+    /// What the camera shows behind the user.
+    pub background: Background,
 }
 
 /// Everything the UI shows about the room.

@@ -7,11 +7,13 @@
 #![deny(missing_docs)]
 
 mod actor;
+mod background;
 mod capture;
 mod model;
 mod video;
 
 pub use actor::{Command, JoinRequest, Meeting};
+pub use background::Background;
 pub use capture::camera::{CameraSource, list_cameras};
 pub use capture::screen::{ScreenKind, ScreenSource, list_screens};
 pub use model::{

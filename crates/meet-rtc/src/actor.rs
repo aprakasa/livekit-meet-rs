@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::background::{Background, SharedBackground};
 use crate::capture::camera::{self, CameraSource};
 use crate::capture::screen::{self, ScreenSource};
 use crate::capture::{Capture, CaptureError};
@@ -49,6 +50,8 @@ pub enum Command {
     SetMicrophone(bool),
     /// Switches to a camera; `None` turns it off.
     SetCamera(Option<CameraSource>),
+    /// Changes what the camera shows behind the user, now and whenever it is on.
+    SetBackground(Background),
     /// Shares a screen or window; `None` stops sharing.
     ShareScreen(Option<ScreenSource>),
     /// Records from the device with this id.
@@ -140,6 +143,7 @@ async fn run(
         audio: None,
         microphone: None,
         camera: None,
+        background: SharedBackground::default(),
         screen: None,
         failures,
         feeds: HashMap::new(),
@@ -202,6 +206,7 @@ struct Actor {
     /// Published on first use, then muted and unmuted.
     microphone: Option<LocalAudioTrack>,
     camera: Option<LocalVideo>,
+    background: SharedBackground,
     screen: Option<LocalVideo>,
     failures: UnboundedSender<(TrackSource, CaptureError)>,
     feeds: HashMap<TrackSid, Feed>,
@@ -261,6 +266,10 @@ impl Actor {
                     Some(source) => self.start_camera(source).await,
                     None => Ok(()),
                 }
+            }
+            Command::SetBackground(background) => {
+                *self.background.lock() = background;
+                Ok(())
             }
             Command::ShareScreen(source) => {
                 self.stop_video(TrackSource::Screenshare).await;
@@ -361,7 +370,12 @@ impl Actor {
     }
 
     async fn start_camera(&mut self, source: CameraSource) -> Result<(), CommandError> {
-        let capture = camera::start(source, self.failures_of(TrackSource::Camera)).await?;
+        let capture = camera::start(
+            source,
+            self.background.clone(),
+            self.failures_of(TrackSource::Camera),
+        )
+        .await?;
         let options = TrackPublishOptions {
             source: TrackSource::Camera,
             simulcast: true,
@@ -581,6 +595,7 @@ impl Actor {
                 microphone: self.microphone.as_ref().is_some_and(|mic| !mic.is_muted()),
                 camera: self.camera.is_some(),
                 screen: self.screen.is_some(),
+                background: *self.background.lock(),
             },
             is_recording: self.room.active_recording(),
         }

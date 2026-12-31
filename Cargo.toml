@@ -44,6 +44,7 @@ smallvec = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
 tower = { version = "0.5", features = ["util"] }
+tract-onnx = { version = "0.23.12", default-features = false }
 url = "2"
 
 [workspace.lints.rust]
@@ -66,6 +67,10 @@ unwrap_used = "deny"
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
+opt-level = 2
+
+# It works through every pixel of the camera's picture.
+[profile.dev.package.meet-rtc]
 opt-level = 2
 
 [profile.release]

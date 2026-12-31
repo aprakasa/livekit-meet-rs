@@ -8,12 +8,14 @@ publish.workspace = true
 
 [dependencies]
 futures.workspace = true
+image = { workspace = true, features = ["jpeg"] }
 livekit.workspace = true
 log.workspace = true
 nokhwa = { version = "0.10.11", features = ["input-native"] }
 parking_lot.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tract-onnx.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

@@ -16,6 +16,8 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::background::BackgroundError;
+
 /// Why a camera or screen could not be captured.
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -25,6 +27,8 @@ pub enum CaptureError {
     ScreenUnavailable,
     #[error("the shared screen or window is gone")]
     SourceGone,
+    #[error("background: {0}")]
+    Background(#[from] BackgroundError),
     #[error("the capture stopped unexpectedly")]
     Stopped,
 }
