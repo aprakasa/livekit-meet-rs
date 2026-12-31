@@ -2,6 +2,7 @@
 //! APIs block and their handles must stay on one thread.
 
 pub mod camera;
+pub mod screen;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
