@@ -1,0 +1,697 @@
+//! The task that owns the room.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
+use livekit::e2ee::{E2eeOptions, EncryptionType};
+use livekit::options::VideoEncoding;
+use livekit::participant::ParticipantKind;
+use livekit::prelude::*;
+use livekit::{SendTextOptions, StreamError, StreamReader, TextStreamReader};
+use parking_lot::Mutex;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::capture::camera::{self, CameraSource};
+use crate::capture::screen::{self, ScreenSource};
+use crate::capture::{Capture, CaptureError};
+use crate::model::{
+    AudioDevice, AudioDevices, ChatEntry, LocalMedia, MeetingEvent, ParticipantView, Quality,
+    Snapshot, Status,
+};
+use crate::video::VideoFeed;
+
+/// The topic LiveKit's web components use for chat.
+const CHAT_TOPIC: &str = "lk.chat";
+const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(500);
+
+/// How to join a meeting.
+pub struct JoinRequest {
+    /// The LiveKit server, starting with `wss://`.
+    pub server_url: String,
+    /// The join token, which also names the room and the participant.
+    pub token: String,
+    /// Turns on end-to-end encryption when set.
+    pub passphrase: Option<String>,
+    /// Whether to start with the microphone on.
+    pub microphone: bool,
+    /// The camera to start with, if any.
+    pub camera: Option<CameraSource>,
+}
+
+/// What the user wants to happen.
+#[derive(Clone, Debug)]
+pub enum Command {
+    /// Turns the microphone on or off.
+    SetMicrophone(bool),
+    /// Switches to a camera; `None` turns it off.
+    SetCamera(Option<CameraSource>),
+    /// Shares a screen or window; `None` stops sharing.
+    ShareScreen(Option<ScreenSource>),
+    /// Records from the device with this id.
+    SelectMicrophone(String),
+    /// Plays through the device with this id.
+    SelectSpeaker(String),
+    /// Sends a message to everyone.
+    SendChat(String),
+    /// Leaves the meeting.
+    Leave,
+}
+
+/// The UI's handle of a meeting. Dropping it leaves the meeting.
+pub struct Meeting {
+    commands: UnboundedSender<Command>,
+    token: Arc<Mutex<String>>,
+}
+
+impl Meeting {
+    /// Starts joining. The receiver works on any async executor and ends with
+    /// [`MeetingEvent::Ended`].
+    #[must_use]
+    pub fn join(runtime: &Handle, request: JoinRequest) -> (Self, UnboundedReceiver<MeetingEvent>) {
+        let (commands, command_rx) = unbounded_channel();
+        let (events, event_rx) = unbounded_channel();
+        let token = Arc::new(Mutex::new(request.token.clone()));
+        runtime.spawn(run(request, command_rx, events, token.clone()));
+        (Self { commands, token }, event_rx)
+    }
+
+    /// Queues a command. Failures arrive as [`MeetingEvent::Warning`]; once the
+    /// meeting has ended, commands are ignored.
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    /// Resolves once the meeting has been left and its devices released.
+    pub fn closed(&self) -> impl Future<Output = ()> + use<> {
+        let commands = self.commands.clone();
+        async move { commands.closed().await }
+    }
+
+    /// The current join token, which proves membership to the API server.
+    #[must_use]
+    pub fn token(&self) -> String {
+        self.token.lock().clone()
+    }
+}
+
+async fn run(
+    request: JoinRequest,
+    mut commands: UnboundedReceiver<Command>,
+    events: UnboundedSender<MeetingEvent>,
+    token: Arc<Mutex<String>>,
+) {
+    let _ = events.send(MeetingEvent::Status(Status::Connecting));
+    let options = room_options(request.passphrase.as_deref());
+    let connect = Room::connect(&request.server_url, &request.token, options);
+    tokio::pin!(connect);
+    // Commands sent while connecting are applied afterwards.
+    let mut pending = Vec::new();
+    let connected = loop {
+        tokio::select! {
+            result = &mut connect => break result,
+            command = commands.recv() => match command {
+                None | Some(Command::Leave) => {
+                    let _ = events.send(MeetingEvent::Ended { error: None });
+                    return;
+                }
+                Some(command) => pending.push(command),
+            },
+        }
+    };
+    let (room, room_events) = match connected {
+        Ok(connected) => connected,
+        Err(err) => {
+            log::error!("could not join: {err}");
+            let error = Some(format!("Could not join the meeting: {err}"));
+            let _ = events.send(MeetingEvent::Ended { error });
+            return;
+        }
+    };
+
+    let (failures, failure_rx) = unbounded_channel();
+    let mut actor = Actor {
+        room,
+        events,
+        token,
+        audio: None,
+        microphone: None,
+        camera: None,
+        screen: None,
+        failures,
+        feeds: HashMap::new(),
+        last_snapshot: None,
+    };
+    actor.emit(MeetingEvent::Status(Status::Connected));
+    actor.start_audio();
+    actor.publish_snapshot();
+    if request.microphone {
+        actor.handle(Command::SetMicrophone(true)).await;
+    }
+    if request.camera.is_some() {
+        actor.handle(Command::SetCamera(request.camera)).await;
+    }
+    for command in pending {
+        actor.handle(command).await;
+    }
+    let error = actor.run(&mut commands, room_events, failure_rx).await;
+    actor.shut_down().await;
+    actor.emit(MeetingEvent::Ended { error });
+}
+
+fn room_options(passphrase: Option<&str>) -> RoomOptions {
+    let mut options = RoomOptions::default();
+    options.auto_subscribe = true;
+    options.adaptive_stream = true;
+    options.dynacast = true;
+    // A single connection repeats every ICE candidate for each media section. With
+    // a few network interfaces that exceeds the server's limit of 256, and it then
+    // drops the offer, so that video silently never starts.
+    options.single_peer_connection = false;
+    options.encryption = passphrase.map(|passphrase| E2eeOptions {
+        encryption_type: EncryptionType::Gcm,
+        key_provider: KeyProvider::with_shared_key(
+            KeyProviderOptions::default(),
+            passphrase.as_bytes().to_vec(),
+        ),
+    });
+    options
+}
+
+struct LocalVideo {
+    sid: TrackSid,
+    _capture: Capture,
+}
+
+struct Feed {
+    video: VideoFeed,
+    /// Set for remote tracks, whose resolution follows the size on screen.
+    publication: Option<RemoteTrackPublication>,
+    requested: Option<(u32, u32)>,
+}
+
+struct Actor {
+    room: Room,
+    events: UnboundedSender<MeetingEvent>,
+    token: Arc<Mutex<String>>,
+    /// Also plays the remote audio. `None` without usable audio devices.
+    audio: Option<PlatformAudio>,
+    /// Published on first use, then muted and unmuted.
+    microphone: Option<LocalAudioTrack>,
+    camera: Option<LocalVideo>,
+    screen: Option<LocalVideo>,
+    failures: UnboundedSender<(TrackSource, CaptureError)>,
+    feeds: HashMap<TrackSid, Feed>,
+    last_snapshot: Option<Snapshot>,
+}
+
+impl Actor {
+    /// Returns the reason the meeting ended, or `None` if the user left.
+    async fn run(
+        &mut self,
+        commands: &mut UnboundedReceiver<Command>,
+        mut room_events: UnboundedReceiver<RoomEvent>,
+        mut failures: UnboundedReceiver<(TrackSource, CaptureError)>,
+    ) -> Option<String> {
+        let mut housekeeping = tokio::time::interval(HOUSEKEEPING_INTERVAL);
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    None | Some(Command::Leave) => return None,
+                    Some(command) => self.handle(command).await,
+                },
+                event = room_events.recv() => match event {
+                    None => return Some("The connection was closed".to_owned()),
+                    Some(RoomEvent::Disconnected { reason }) => return describe(reason.into()),
+                    Some(event) => self.on_room_event(event),
+                },
+                Some((source, error)) = failures.recv() => {
+                    self.warn(error);
+                    self.stop_video(source).await;
+                }
+                _ = housekeeping.tick() => {
+                    self.request_resolutions();
+                    continue;
+                }
+            }
+            self.publish_snapshot();
+        }
+    }
+
+    async fn shut_down(&mut self) {
+        self.camera = None;
+        self.screen = None;
+        self.feeds.clear();
+        if let Err(err) = self.room.close().await {
+            log::debug!("closing the room: {err}");
+        }
+        self.microphone = None;
+        self.audio = None;
+    }
+
+    async fn handle(&mut self, command: Command) {
+        let result = match command {
+            Command::SetMicrophone(on) => self.set_microphone(on).await,
+            Command::SetCamera(source) => {
+                self.stop_video(TrackSource::Camera).await;
+                match source {
+                    Some(source) => self.start_camera(source).await,
+                    None => Ok(()),
+                }
+            }
+            Command::ShareScreen(source) => {
+                self.stop_video(TrackSource::Screenshare).await;
+                match source {
+                    Some(source) => self.start_screen(source).await,
+                    None => Ok(()),
+                }
+            }
+            Command::SelectMicrophone(id) => self.select_microphone(&id),
+            Command::SelectSpeaker(id) => self.select_speaker(&id),
+            Command::SendChat(text) => self.send_chat(text).await,
+            Command::Leave => Ok(()),
+        };
+        if let Err(err) = result {
+            self.warn(err);
+        }
+        self.publish_snapshot();
+    }
+
+    fn start_audio(&mut self) {
+        match PlatformAudio::new() {
+            Ok(audio) => {
+                let devices = AudioDevices {
+                    microphones: audio
+                        .recording_devices()
+                        .map(|device| AudioDevice {
+                            id: device.id.as_str().to_owned(),
+                            name: device.name,
+                        })
+                        .collect(),
+                    speakers: audio
+                        .playout_devices()
+                        .map(|device| AudioDevice {
+                            id: device.id.as_str().to_owned(),
+                            name: device.name,
+                        })
+                        .collect(),
+                };
+                self.emit(MeetingEvent::AudioDevices(devices));
+                self.audio = Some(audio);
+            }
+            Err(err) => self.warn(format!("Audio is not available: {err}")),
+        }
+    }
+
+    async fn set_microphone(&mut self, on: bool) -> Result<(), CommandError> {
+        let Some(audio) = &self.audio else {
+            return if on {
+                Err(CommandError::NoAudioDevice)
+            } else {
+                Ok(())
+            };
+        };
+        match (&self.microphone, on) {
+            (Some(track), true) => {
+                audio.start_recording()?;
+                track.unmute();
+            }
+            (Some(track), false) => {
+                track.mute();
+                // Also turns off the system's microphone indicator.
+                audio.stop_recording()?;
+            }
+            (None, false) => {}
+            (None, true) => {
+                audio.start_recording()?;
+                let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
+                let options = TrackPublishOptions {
+                    source: TrackSource::Microphone,
+                    ..Default::default()
+                };
+                self.room
+                    .local_participant()
+                    .publish_track(LocalTrack::Audio(track.clone()), options)
+                    .await?;
+                self.microphone = Some(track);
+            }
+        }
+        Ok(())
+    }
+
+    fn select_microphone(&self, id: &str) -> Result<(), CommandError> {
+        if let Some(audio) = &self.audio
+            && let Some(device) = audio.recording_devices().find(|d| d.id.as_str() == id)
+        {
+            audio.switch_recording_device(&device.id)?;
+        }
+        Ok(())
+    }
+
+    fn select_speaker(&self, id: &str) -> Result<(), CommandError> {
+        if let Some(audio) = &self.audio
+            && let Some(device) = audio.playout_devices().find(|d| d.id.as_str() == id)
+        {
+            audio.switch_playout_device(&device.id)?;
+        }
+        Ok(())
+    }
+
+    async fn start_camera(&mut self, source: CameraSource) -> Result<(), CommandError> {
+        let capture = camera::start(source, self.failures_of(TrackSource::Camera)).await?;
+        let options = TrackPublishOptions {
+            source: TrackSource::Camera,
+            simulcast: true,
+            ..Default::default()
+        };
+        self.camera = Some(self.publish_video("camera", capture, options).await?);
+        Ok(())
+    }
+
+    async fn start_screen(&mut self, source: ScreenSource) -> Result<(), CommandError> {
+        let capture = screen::start(source, self.failures_of(TrackSource::Screenshare)).await?;
+        let options = TrackPublishOptions {
+            source: TrackSource::Screenshare,
+            // Text has to stay sharp, so there are no low-resolution layers.
+            simulcast: false,
+            video_encoding: Some(VideoEncoding {
+                max_bitrate: 2_500_000,
+                max_framerate: 15.0,
+            }),
+            ..Default::default()
+        };
+        self.screen = Some(self.publish_video("screen", capture, options).await?);
+        Ok(())
+    }
+
+    async fn publish_video(
+        &mut self,
+        name: &str,
+        capture: Capture,
+        options: TrackPublishOptions,
+    ) -> Result<LocalVideo, CommandError> {
+        // As in a mirror, but only for the local preview.
+        let is_mirrored = options.source == TrackSource::Camera;
+        log::info!("publishing {name} at {:?}", capture.resolution);
+        let track = LocalVideoTrack::create_video_track(name, capture.source.clone());
+        let publication = self
+            .room
+            .local_participant()
+            .publish_track(LocalTrack::Video(track.clone()), options)
+            .await?;
+        let sid = publication.sid();
+        self.feeds.insert(
+            sid.clone(),
+            Feed {
+                video: VideoFeed::new(track.rtc_track(), is_mirrored),
+                publication: None,
+                requested: None,
+            },
+        );
+        Ok(LocalVideo {
+            sid,
+            _capture: capture,
+        })
+    }
+
+    async fn stop_video(&mut self, source: TrackSource) {
+        let video = match source {
+            TrackSource::Camera => self.camera.take(),
+            TrackSource::Screenshare => self.screen.take(),
+            _ => None,
+        };
+        let Some(video) = video else { return };
+        self.feeds.remove(&video.sid);
+        let participant = self.room.local_participant();
+        if let Err(err) = participant.unpublish_track(&video.sid).await {
+            log::warn!("could not unpublish {source:?}: {err}");
+        }
+    }
+
+    /// A sender for one capture that tags its failures with their source.
+    fn failures_of(&self, source: TrackSource) -> UnboundedSender<CaptureError> {
+        let (tx, mut rx) = unbounded_channel();
+        let failures = self.failures.clone();
+        tokio::spawn(async move {
+            while let Some(error) = rx.recv().await {
+                let _ = failures.send((source, error));
+            }
+        });
+        tx
+    }
+
+    async fn send_chat(&mut self, text: String) -> Result<(), CommandError> {
+        let participant = self.room.local_participant();
+        let options = SendTextOptions::new_with_topic(CHAT_TOPIC);
+        participant.send_text(&text, options).await?;
+        self.emit(MeetingEvent::Chat(ChatEntry {
+            sender: display_name(&Participant::Local(participant)),
+            is_local: true,
+            text,
+            sent_at: SystemTime::now(),
+        }));
+        Ok(())
+    }
+
+    fn on_room_event(&mut self, event: RoomEvent) {
+        match event {
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Video(track),
+                publication,
+                ..
+            } => {
+                self.feeds.insert(
+                    publication.sid(),
+                    Feed {
+                        video: VideoFeed::new(track.rtc_track(), false),
+                        publication: Some(publication),
+                        requested: None,
+                    },
+                );
+                self.request_resolutions();
+            }
+            RoomEvent::TrackUnsubscribed { publication, .. } => {
+                self.feeds.remove(&publication.sid());
+            }
+            // A full reconnect publishes the local tracks again, under new ids.
+            RoomEvent::LocalTrackRepublished {
+                previous_sid,
+                publication,
+                ..
+            } => {
+                let sid = publication.sid();
+                if let Some(feed) = self.feeds.remove(&previous_sid) {
+                    self.feeds.insert(sid.clone(), feed);
+                }
+                for video in [&mut self.camera, &mut self.screen].into_iter().flatten() {
+                    if video.sid == previous_sid {
+                        video.sid = sid.clone();
+                    }
+                }
+            }
+            RoomEvent::TextStreamOpened {
+                reader,
+                topic,
+                participant_identity,
+            } if topic == CHAT_TOPIC => {
+                if let Some(reader) = reader.take() {
+                    self.receive_chat(reader, &participant_identity);
+                }
+            }
+            RoomEvent::TrackSubscriptionFailed {
+                error, track_sid, ..
+            } => log::warn!("could not subscribe to {track_sid}: {error}"),
+            RoomEvent::TokenRefreshed { token } => *self.token.lock() = token,
+            RoomEvent::Reconnecting => self.emit(MeetingEvent::Status(Status::Reconnecting)),
+            RoomEvent::Reconnected => self.emit(MeetingEvent::Status(Status::Connected)),
+            // Everything else only matters for the snapshot, taken after each event.
+            _ => {}
+        }
+    }
+
+    /// Reads the message off the actor, as its text may still be arriving.
+    fn receive_chat(&self, reader: TextStreamReader, identity: &ParticipantIdentity) {
+        let sender = self
+            .room
+            .remote_participants()
+            .remove(identity)
+            .map_or_else(
+                || identity.to_string(),
+                |participant| display_name(&Participant::Remote(participant)),
+            );
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            match reader.read_all().await {
+                Ok(text) => {
+                    let _ = events.send(MeetingEvent::Chat(ChatEntry {
+                        sender,
+                        is_local: false,
+                        text,
+                        sent_at: SystemTime::now(),
+                    }));
+                }
+                Err(err) => log::warn!("incomplete chat message: {err}"),
+            }
+        });
+    }
+
+    /// Asks the server for no more than what is visible.
+    fn request_resolutions(&mut self) {
+        for feed in self.feeds.values_mut() {
+            let size = feed.video.display_size();
+            if let Some(publication) = &feed.publication
+                && feed.requested != Some(size)
+            {
+                publication.update_video_dimensions(TrackDimension(size.0, size.1));
+                feed.requested = Some(size);
+            }
+        }
+    }
+
+    fn publish_snapshot(&mut self) {
+        let snapshot = self.snapshot();
+        if self.last_snapshot.as_ref() != Some(&snapshot) {
+            self.last_snapshot = Some(snapshot.clone());
+            self.emit(MeetingEvent::Snapshot(snapshot));
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mut remote: Vec<_> = self
+            .room
+            .remote_participants()
+            .into_values()
+            // The recorder joins as a participant of its own.
+            .filter(|participant| participant.kind() != ParticipantKind::Egress)
+            .map(Participant::Remote)
+            .collect();
+        // A stable order keeps tiles from jumping around.
+        remote.sort_by_key(|participant| (participant.joined_at(), participant.identity().0));
+
+        let local = Participant::Local(self.room.local_participant());
+        Snapshot {
+            participants: std::iter::once(local)
+                .chain(remote)
+                .map(|participant| self.view(&participant))
+                .collect(),
+            local: LocalMedia {
+                microphone: self.microphone.as_ref().is_some_and(|mic| !mic.is_muted()),
+                camera: self.camera.is_some(),
+                screen: self.screen.is_some(),
+            },
+            is_recording: self.room.active_recording(),
+        }
+    }
+
+    fn view(&self, participant: &Participant) -> ParticipantView {
+        let publications = participant.track_publications();
+        let active = |source: TrackSource| {
+            publications
+                .values()
+                .find(|publication| publication.source() == source && !publication.is_muted())
+        };
+        let feed = |source| {
+            active(source)
+                .and_then(|publication| self.feeds.get(&publication.sid()))
+                .map(|feed| feed.video.clone())
+        };
+        ParticipantView {
+            identity: participant.identity().to_string(),
+            name: display_name(participant),
+            is_local: matches!(participant, Participant::Local(_)),
+            is_speaking: participant.is_speaking(),
+            is_muted: active(TrackSource::Microphone).is_none(),
+            quality: match participant.connection_quality() {
+                ConnectionQuality::Excellent | ConnectionQuality::Good => Quality::Good,
+                ConnectionQuality::Poor => Quality::Poor,
+                ConnectionQuality::Lost => Quality::Lost,
+            },
+            camera: feed(TrackSource::Camera),
+            screen: feed(TrackSource::Screenshare),
+        }
+    }
+
+    fn warn(&self, message: impl fmt::Display) {
+        log::warn!("{message}");
+        self.emit(MeetingEvent::Warning(message.to_string()));
+    }
+
+    fn emit(&self, event: MeetingEvent) {
+        let _ = self.events.send(event);
+    }
+}
+
+fn display_name(participant: &Participant) -> String {
+    let name = participant.name();
+    if name.is_empty() {
+        participant.identity().to_string()
+    } else {
+        name
+    }
+}
+
+fn describe(reason: DisconnectReason) -> Option<String> {
+    let message = match reason {
+        DisconnectReason::ClientInitiated => return None,
+        DisconnectReason::DuplicateIdentity => "You joined this meeting from another device",
+        DisconnectReason::ParticipantRemoved => "You were removed from the meeting",
+        DisconnectReason::RoomDeleted | DisconnectReason::RoomClosed => "The meeting was ended",
+        DisconnectReason::ServerShutdown => "The server is shutting down",
+        _ => return Some(format!("The connection was lost ({reason:?})")),
+    };
+    Some(message.to_owned())
+}
+
+/// Why a command failed. The messages are fit for the user.
+#[derive(Debug, thiserror::Error)]
+enum CommandError {
+    #[error("There is no audio device")]
+    NoAudioDevice,
+    #[error("The server refused the request: {0}")]
+    Room(#[from] RoomError),
+    #[error("Audio device error: {0}")]
+    Audio(#[from] AudioError),
+    #[error("Could not capture video: {0}")]
+    Capture(#[from] CaptureError),
+    #[error("Could not send the message: {0}")]
+    Chat(#[from] StreamError),
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[test]
+    fn describe_should_be_silent_when_the_user_left() {
+        assert_eq!(describe(DisconnectReason::ClientInitiated), None);
+    }
+
+    #[rstest]
+    #[case::kicked(
+        DisconnectReason::ParticipantRemoved,
+        "You were removed from the meeting"
+    )]
+    #[case::ended(DisconnectReason::RoomDeleted, "The meeting was ended")]
+    #[case::unknown(
+        DisconnectReason::UnknownReason,
+        "The connection was lost (UnknownReason)"
+    )]
+    fn describe_should_explain(#[case] reason: DisconnectReason, #[case] expected: &str) {
+        assert_eq!(describe(reason).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn room_options_should_not_encrypt_without_a_passphrase() {
+        assert!(room_options(None).encryption.is_none());
+    }
+
+    #[test]
+    fn room_options_should_encrypt_with_a_passphrase() {
+        assert!(room_options(Some("secret")).encryption.is_some());
+    }
+}
