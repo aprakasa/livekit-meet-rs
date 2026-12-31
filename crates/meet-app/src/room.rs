@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, actions, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -66,6 +66,9 @@ pub struct RoomView {
     camera: Option<CameraSource>,
     cameras: Vec<CameraSource>,
     audio_devices: AudioDevices,
+    /// Unset until the user picks one.
+    microphone_id: Option<String>,
+    speaker_id: Option<String>,
     screens: Vec<ScreenSource>,
     chat: Vec<ChatEntry>,
     chat_input: Entity<InputState>,
@@ -135,6 +138,8 @@ impl RoomView {
             camera: ticket.camera,
             cameras: ticket.cameras,
             audio_devices: AudioDevices::default(),
+            microphone_id: None,
+            speaker_id: None,
             screens: Vec::new(),
             chat: Vec::new(),
             chat_input,
@@ -208,6 +213,26 @@ impl RoomView {
     fn toggle_camera(&mut self) {
         let camera = self.camera.clone().filter(|_| !self.snapshot.local.camera);
         self.meeting.send(Command::SetCamera(camera));
+    }
+
+    fn select_microphone(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.microphone_id = Some(id.to_owned());
+        self.meeting.send(Command::SelectMicrophone(id.to_owned()));
+        cx.notify();
+    }
+
+    fn select_speaker(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.speaker_id = Some(id.to_owned());
+        self.meeting.send(Command::SelectSpeaker(id.to_owned()));
+        cx.notify();
+    }
+
+    fn select_camera(&mut self, camera: &CameraSource, cx: &mut Context<Self>) {
+        self.camera = Some(camera.clone());
+        if self.snapshot.local.camera {
+            self.meeting.send(Command::SetCamera(self.camera.clone()));
+        }
+        cx.notify();
     }
 
     fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -471,7 +496,7 @@ impl RoomView {
                     .disabled(!is_ready)
                     .on_click(cx.listener(|this, _, _, _| this.toggle_microphone())),
             )
-            .child(self.audio_menu(cx))
+            .child(Self::audio_menu(cx))
             .child(
                 Button::new("camera")
                     .icon(if local.camera {
@@ -484,7 +509,7 @@ impl RoomView {
                     .disabled(!is_ready || self.camera.is_none())
                     .on_click(cx.listener(|this, _, _, _| this.toggle_camera())),
             )
-            .child(self.camera_menu(cx))
+            .child(Self::camera_menu(cx))
             .child(self.screen_button(is_ready, cx))
             .child(
                 Button::new("chat")
@@ -517,62 +542,25 @@ impl RoomView {
             )
     }
 
-    fn audio_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        let devices = self.audio_devices.clone();
-        let add = move |menu: PopupMenu,
-                        devices: &[AudioDevice],
-                        command: fn(String) -> Command| {
-            devices.iter().fold(menu, |menu, device| {
-                let this = this.clone();
-                let id = device.id.clone();
-                menu.item(
-                    PopupMenuItem::new(device.name.clone()).on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |this, _| this.meeting.send(command(id.clone())));
-                    }),
-                )
-            })
-        };
+    fn audio_menu(cx: &mut Context<Self>) -> impl IntoElement {
+        let room = cx.weak_entity();
         Button::new("audio-devices")
             .ghost()
             .icon(IconName::ChevronUp)
             .tooltip("Audio devices")
-            .dropdown_menu(move |menu, _, _| {
-                let menu = menu.label("Microphone");
-                let menu = add(menu, &devices.microphones, Command::SelectMicrophone);
-                let menu = menu.separator().label("Speaker");
-                add(menu, &devices.speakers, Command::SelectSpeaker)
+            .dropdown_menu(move |menu, _, cx| {
+                let menu = microphone_items(menu.label("Microphone"), &room, cx);
+                speaker_items(menu.separator().label("Speaker"), &room, cx)
             })
     }
 
-    fn camera_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        let cameras = self.cameras.clone();
-        let selected = self.camera.clone();
+    fn camera_menu(cx: &mut Context<Self>) -> impl IntoElement {
+        let room = cx.weak_entity();
         Button::new("cameras")
             .ghost()
             .icon(IconName::ChevronUp)
             .tooltip("Cameras")
-            .dropdown_menu(move |menu, _, _| {
-                cameras.iter().fold(menu, |menu, camera| {
-                    let this = this.clone();
-                    let choice = camera.clone();
-                    menu.item(
-                        PopupMenuItem::new(camera.name().to_owned())
-                            .checked(selected.as_ref() == Some(camera))
-                            .on_click(move |_, _, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.camera = Some(choice.clone());
-                                    if this.snapshot.local.camera {
-                                        let camera = this.camera.clone();
-                                        this.meeting.send(Command::SetCamera(camera));
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-            })
+            .dropdown_menu(move |menu, _, cx| camera_items(menu, &room, cx))
     }
 
     fn screen_button(&self, is_ready: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -613,6 +601,64 @@ impl RoomView {
             })
             .into_any_element()
     }
+}
+
+fn microphone_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> PopupMenu {
+    let Some(view) = room.upgrade() else {
+        return menu;
+    };
+    let view = view.read(cx);
+    let selected = view.microphone_id.as_deref();
+    let devices = &view.audio_devices.microphones;
+    audio_items(menu, devices, selected, room, RoomView::select_microphone)
+}
+
+fn speaker_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> PopupMenu {
+    let Some(view) = room.upgrade() else {
+        return menu;
+    };
+    let view = view.read(cx);
+    let selected = view.speaker_id.as_deref();
+    let devices = &view.audio_devices.speakers;
+    audio_items(menu, devices, selected, room, RoomView::select_speaker)
+}
+
+fn audio_items(
+    menu: PopupMenu,
+    devices: &[AudioDevice],
+    selected: Option<&str>,
+    room: &WeakEntity<RoomView>,
+    select: fn(&mut RoomView, &str, &mut Context<RoomView>),
+) -> PopupMenu {
+    devices.iter().fold(menu, |menu, device| {
+        let room = room.clone();
+        let id = device.id.clone();
+        menu.item(
+            PopupMenuItem::new(device.name.clone())
+                .checked(selected == Some(device.id.as_str()))
+                .on_click(move |_, _, cx| {
+                    let _ = room.update(cx, |room, cx| select(room, &id, cx));
+                }),
+        )
+    })
+}
+
+fn camera_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> PopupMenu {
+    let Some(view) = room.upgrade() else {
+        return menu;
+    };
+    let view = view.read(cx);
+    view.cameras.iter().fold(menu, |menu, camera| {
+        let room = room.clone();
+        let choice = camera.clone();
+        menu.item(
+            PopupMenuItem::new(camera.name().to_owned())
+                .checked(view.camera.as_ref() == Some(camera))
+                .on_click(move |_, _, cx| {
+                    let _ = room.update(cx, |room, cx| room.select_camera(&choice, cx));
+                }),
+        )
+    })
 }
 
 fn pill(label: &'static str, color: gpui::Hsla) -> impl IntoElement {
