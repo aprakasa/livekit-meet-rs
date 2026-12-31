@@ -1,16 +1,19 @@
-use crate::config::Config;
-use crate::error::ApiError;
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use livekit_api::access_token::{AccessToken, VideoGrants};
-use meet_core::{ConnectionDetails, RegionError, random_string, region_url};
 use serde::Deserialize;
-use std::sync::Arc;
-use std::time::Duration;
+
+use meet_core::{ConnectionDetails, RegionError, random_string, region_url};
+
+use crate::config::Config;
+use crate::error::ApiError;
 
 /// Only has to outlive the connect; LiveKit refreshes it while connected.
-const TOKEN_TTL: Duration = Duration::from_secs(5 * 60);
+const TOKEN_TTL: Duration = Duration::from_mins(5);
 const MAX_NAME_CHARS: usize = 128;
 
 #[derive(Deserialize)]
@@ -72,5 +75,5 @@ fn name(value: Option<String>, message: &'static str) -> Result<String, ApiError
     value
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty() && value.chars().count() <= MAX_NAME_CHARS)
-        .ok_or(ApiError::new(StatusCode::BAD_REQUEST, message))
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, message))
 }

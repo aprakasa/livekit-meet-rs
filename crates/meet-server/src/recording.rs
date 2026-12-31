@@ -1,5 +1,5 @@
-use crate::config::Config;
-use crate::error::ApiError;
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use livekit_api::access_token::TokenVerifier;
@@ -7,8 +7,10 @@ use livekit_api::services::egress::{
     EgressClient, EgressListFilter, EgressListOptions, EgressOutput, RoomCompositeOptions,
 };
 use livekit_protocol::{EgressInfo, EncodedFileOutput, S3Upload, encoded_file_output};
-use std::sync::Arc;
 use url::Url;
+
+use crate::config::Config;
+use crate::error::ApiError;
 
 /// `POST /api/record/start`. The room is the one the caller's token is for.
 pub async fn start(
@@ -82,10 +84,12 @@ fn authorize<'a>(
         return Err(unauthorized());
     }
 
-    let storage = config.recording.as_ref().ok_or(ApiError::new(
-        StatusCode::NOT_IMPLEMENTED,
-        "Recording is not configured on this server",
-    ))?;
+    let storage = config.recording.as_ref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "Recording is not configured on this server",
+        )
+    })?;
     Ok((storage, claims.video.room))
 }
 
@@ -99,8 +103,7 @@ fn egress_client(config: &Config) -> Result<EgressClient, ApiError> {
     let host = url.host_str().ok_or_else(|| invalid(&"no host"))?;
     let port = url
         .port()
-        .map(|port| format!(":{port}"))
-        .unwrap_or_default();
+        .map_or_else(String::new, |port| format!(":{port}"));
     Ok(EgressClient::with_api_key(
         &format!("{scheme}://{host}{port}"),
         &config.api_key,

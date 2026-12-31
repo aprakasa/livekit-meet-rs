@@ -1208,6 +1208,7 @@ dependencies = [
  "livekit-protocol",
  "log",
  "meet-core",
+ "rstest",
  "serde",
  "serde_json",
  "tokio",
