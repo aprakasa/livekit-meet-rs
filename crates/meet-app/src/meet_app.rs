@@ -77,6 +77,7 @@ impl MeetApp {
         let view = cx.new(|cx| RoomView::new(services, ticket, window, cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             let RoomClosed { error } = event;
+            window.close_all_dialogs(cx);
             if let Some(error) = error {
                 let note = Notification::error(error.clone()).autohide(false);
                 window.push_notification(note, cx);

@@ -1,5 +1,7 @@
 //! The meeting itself.
 
+mod settings;
+
 use std::collections::HashMap;
 
 use gpui::{
@@ -516,6 +518,15 @@ impl RoomView {
                     .icon(IconName::MessageSquare)
                     .label(chat_label)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
+            )
+            .child(
+                Button::new("settings")
+                    .icon(IconName::Settings)
+                    .label("Settings")
+                    .disabled(!is_ready)
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        settings::open(&cx.entity(), window, cx);
+                    })),
             )
             // An encrypted meeting cannot be recorded: the server has no key.
             .when(self.link.is_some() && !self.is_encrypted, |this| {

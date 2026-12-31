@@ -4355,6 +4355,7 @@ dependencies = [
  "meet-rtc",
  "meet-ui",
  "reqwest 0.12.28",
+ "rstest",
  "serde_json",
  "tokio",
 ]
