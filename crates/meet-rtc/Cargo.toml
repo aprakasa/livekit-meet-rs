@@ -1,0 +1,19 @@
+[package]
+name = "meet-rtc"
+description = "The LiveKit side of a meeting: connection, audio, camera, screen share and chat. No UI dependency."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures.workspace = true
+livekit.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+
+[lints]
+workspace = true
