@@ -1,5 +1,7 @@
 //! Logic shared by the desktop app and the API server.
 
+mod link;
 mod region;
 
+pub use link::{LinkError, MeetingLink, generate_passphrase, generate_room_id, random_string};
 pub use region::{RegionError, region_url};
