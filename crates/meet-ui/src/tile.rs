@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use meet_rtc::{ParticipantView, Quality};
+use meet_rtc::{Encryption, ParticipantView, Quality};
 
 use crate::{VideoView, theme};
 
@@ -29,6 +29,7 @@ pub struct ParticipantTile {
     is_speaking: bool,
     is_muted: bool,
     quality: Quality,
+    encryption_warning: Option<(IconName, &'static str)>,
     video: Option<Entity<VideoView>>,
 }
 
@@ -54,8 +55,17 @@ impl ParticipantTile {
             is_speaking: kind == TileKind::Camera && participant.is_speaking,
             is_muted: kind == TileKind::Camera && participant.is_muted,
             quality: participant.quality,
+            encryption_warning: None,
             video,
         }
+    }
+
+    /// Points out media that breaks the promise of an encrypted meeting. Leave
+    /// this out in other meetings, where nobody expects encryption.
+    #[must_use]
+    pub fn in_encrypted_meeting(mut self, encryption: Encryption) -> Self {
+        self.encryption_warning = encryption_warning(encryption);
+        self
     }
 }
 
@@ -110,6 +120,26 @@ impl RenderOnce for ParticipantTile {
                 )
             })
             .child(badge)
+            .when_some(self.encryption_warning, |this, (icon, warning)| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .top(px(8.))
+                        .max_w_full()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(4.))
+                        .bg(gpui::black().opacity(0.7))
+                        .text_color(theme::warning_on_video())
+                        .text_size(px(13.))
+                        .child(Icon::new(icon).small())
+                        .child(div().truncate().child(warning)),
+                )
+            })
             .when(self.quality != Quality::Good, |this| {
                 let color = match self.quality {
                     Quality::Lost => theme::danger(cx),
@@ -139,6 +169,14 @@ impl RenderOnce for ParticipantTile {
     }
 }
 
+fn encryption_warning(encryption: Encryption) -> Option<(IconName, &'static str)> {
+    match encryption {
+        Encryption::Unknown | Encryption::Encrypted => None,
+        Encryption::Unencrypted => Some((IconName::LockOpen, "Not encrypted")),
+        Encryption::Undecryptable => Some((IconName::KeyRound, "Passphrase may differ")),
+    }
+}
+
 /// The first letters of the first two words.
 fn initials(name: &str) -> String {
     name.split_whitespace()
@@ -153,6 +191,19 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::nothing_published(Encryption::Unknown, None)]
+    #[case::encrypted(Encryption::Encrypted, None)]
+    #[case::unencrypted(Encryption::Unencrypted, Some("Not encrypted"))]
+    #[case::other_key(Encryption::Undecryptable, Some("Passphrase may differ"))]
+    fn encryption_warning_should_return(
+        #[case] encryption: Encryption,
+        #[case] expected: Option<&str>,
+    ) {
+        let text = encryption_warning(encryption).map(|(_, text)| text);
+        assert_eq!(text, expected);
+    }
 
     #[rstest]
     #[case::two_words_at_most("ayu putri lestari", "AP")]

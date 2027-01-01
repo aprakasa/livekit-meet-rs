@@ -58,6 +58,12 @@ pub fn danger_on_video() -> Hsla {
     rgb(0xff6b6b).into()
 }
 
+/// Like [`warning`], on the dark labels that lie over videos in either mode.
+#[must_use]
+pub fn warning_on_video() -> Hsla {
+    rgb(0xffd43b).into()
+}
+
 /// What works, but not well.
 #[must_use]
 pub fn warning(cx: &App) -> Hsla {
