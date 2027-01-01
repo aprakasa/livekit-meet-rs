@@ -4687,11 +4687,13 @@ dependencies = [
  "meet-core",
  "meet-rtc",
  "meet-ui",
+ "raw-window-handle",
  "reqwest 0.12.28",
  "rstest",
  "serde_json",
  "tempfile",
  "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]

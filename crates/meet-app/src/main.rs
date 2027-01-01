@@ -9,6 +9,8 @@ mod home;
 mod meet_app;
 mod pre_join;
 mod room;
+#[cfg(windows)]
+mod title_bar;
 
 use anyhow::Result;
 use gpui::{

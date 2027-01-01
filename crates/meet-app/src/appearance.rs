@@ -93,14 +93,19 @@ fn choose(appearance: Appearance, window: &mut Window, cx: &mut App) {
 
 fn set(appearance: Appearance, window: &mut Window, cx: &mut App) {
     cx.set_global(appearance);
-    // Only macOS can recolour the title bar; elsewhere it stays the system's.
+    // This recolours the title bar on macOS only.
     cx.set_window_appearance(appearance.forced());
     apply(window, cx);
 }
 
 fn apply(window: &mut Window, cx: &mut App) {
     let appearance = *cx.global::<Appearance>();
-    theme::apply(appearance.mode(window.appearance()), cx);
+    let mode = appearance.mode(window.appearance());
+    theme::apply(mode, cx);
+    #[cfg(windows)]
+    if let Err(err) = crate::title_bar::set_dark(window, mode.is_dark()) {
+        log::warn!("could not recolour the title bar: {err}");
+    }
 }
 
 /// The button that shows the choice and opens the others.
