@@ -478,10 +478,6 @@ impl RoomView {
         let local = self.snapshot.local;
         let is_ready = self.status != Status::Connecting;
         let is_recording = self.snapshot.is_recording;
-        let chat_label = match self.unread {
-            0 => "Chat".to_owned(),
-            unread => format!("Chat ({unread})"),
-        };
         div()
             .h(px(CONTROLS_HEIGHT))
             .flex_none()
@@ -517,10 +513,19 @@ impl RoomView {
             .child(Self::camera_menu(cx))
             .child(self.screen_button(is_ready, cx))
             .child(
-                Button::new("chat")
-                    .icon(IconName::MessageSquare)
-                    .label(chat_label)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
+                div()
+                    .relative()
+                    .child(
+                        Button::new("chat")
+                            .icon(IconName::MessageSquareText)
+                            .label("Chat")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_chat(window, cx)),
+                            ),
+                    )
+                    .when(self.unread > 0, |this| {
+                        this.child(unread_badge(self.unread, cx))
+                    }),
             )
             .child(
                 Button::new("settings")
@@ -675,6 +680,41 @@ fn camera_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> Popup
     })
 }
 
+/// The number of unread messages, on the corner of the chat button's icon.
+fn unread_badge(unread: usize, cx: &App) -> Div {
+    // Grows to the left, or a longer number would hide the icon.
+    div()
+        .absolute()
+        .top(px(3.))
+        .left_0()
+        .w(px(18.))
+        .flex()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(px(15.))
+                .min_w(px(15.))
+                .px(px(3.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme::accent(cx))
+                .text_color(gpui::white())
+                .text_size(px(10.))
+                .child(badge_text(unread)),
+        )
+}
+
+fn badge_text(unread: usize) -> String {
+    if unread > 99 {
+        "99+".to_owned()
+    } else {
+        unread.to_string()
+    }
+}
+
 fn pill(label: &'static str, color: gpui::Hsla) -> Div {
     div()
         .px(px(8.))
@@ -717,7 +757,17 @@ impl Render for RoomView {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
+
+    #[rstest]
+    #[case::one(1, "1")]
+    #[case::most(99, "99")]
+    #[case::too_many(100, "99+")]
+    fn badge_text_should_stay_short(#[case] unread: usize, #[case] expected: &str) {
+        assert_eq!(badge_text(unread), expected);
+    }
 
     /// GPUI panics on a shortcut it cannot parse.
     #[test]
