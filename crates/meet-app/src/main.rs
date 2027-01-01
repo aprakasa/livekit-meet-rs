@@ -9,6 +9,8 @@ mod home;
 mod meet_app;
 mod pre_join;
 mod room;
+mod server;
+mod storage;
 #[cfg(windows)]
 mod title_bar;
 
@@ -52,6 +54,8 @@ fn main() -> Result<()> {
                     title: Some("LiveKit Meet".into()),
                     ..Default::default()
                 }),
+                // Linux finds the icon through the .desktop file of this name.
+                app_id: Some("livekit-meet".to_owned()),
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {

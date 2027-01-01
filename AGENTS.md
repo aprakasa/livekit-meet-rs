@@ -12,10 +12,24 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+CI also checks licences and known vulnerabilities with `cargo deny check`, and runs the meetings in
+`crates/meet-rtc/tests/meeting.rs` against a real server.
+
+## Releases
+
+1. Set `version` in the root `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit both.
+2. Tag that commit `v<version>` and push the tag. `release.yml` runs all checks, builds the packages
+   for six platforms and drafts a release.
+3. Try the packages, then publish the draft on GitHub.
+
+`scripts/package.sh` builds the packages of one platform. A new dependency may need its licence in
+`deny.toml`, or its text in `packaging/licenses`.
+
 ## Architecture
 
+- This is only the client. Tokens come from a LiveKit Meet server, by default `meet.livekit.io`, whose
+  API the app has to match. The LiveKit API secret and token signing never belong in here.
 - `meet-core`: links, room ids, wire types. No UI and no LiveKit dependency.
-- `meet-server`: the only place for the LiveKit API secret. Never move token signing into the app.
 - `meet-rtc`: an actor owns the room. The UI sends `Command`s and receives `MeetingEvent`s. No UI
   dependency, so that another frontend can reuse it.
 - `meet-ui`: GPUI pieces that know `meet-rtc`'s types but not the app's screens.

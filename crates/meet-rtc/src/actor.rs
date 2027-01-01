@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures::FutureExt;
@@ -13,7 +12,6 @@ use livekit::options::VideoEncoding;
 use livekit::participant::ParticipantKind;
 use livekit::prelude::*;
 use livekit::{SendTextOptions, StreamError, StreamReader, TextStreamReader};
-use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -69,7 +67,6 @@ pub enum Command {
 /// The UI's handle of a meeting. Dropping it leaves the meeting.
 pub struct Meeting {
     commands: UnboundedSender<Command>,
-    token: Arc<Mutex<String>>,
 }
 
 impl Meeting {
@@ -79,9 +76,8 @@ impl Meeting {
     pub fn join(runtime: &Handle, request: JoinRequest) -> (Self, UnboundedReceiver<MeetingEvent>) {
         let (commands, command_rx) = unbounded_channel();
         let (events, event_rx) = unbounded_channel();
-        let token = Arc::new(Mutex::new(request.token.clone()));
-        runtime.spawn(run(request, command_rx, events, token.clone()));
-        (Self { commands, token }, event_rx)
+        runtime.spawn(run(request, command_rx, events));
+        (Self { commands }, event_rx)
     }
 
     /// Queues a command. Failures arrive as [`MeetingEvent::Warning`]; once the
@@ -95,19 +91,12 @@ impl Meeting {
         let commands = self.commands.clone();
         async move { commands.closed().await }
     }
-
-    /// The current join token, which proves membership to the API server.
-    #[must_use]
-    pub fn token(&self) -> String {
-        self.token.lock().clone()
-    }
 }
 
 async fn run(
     request: JoinRequest,
     mut commands: UnboundedReceiver<Command>,
     events: UnboundedSender<MeetingEvent>,
-    token: Arc<Mutex<String>>,
 ) {
     let _ = events.send(MeetingEvent::Status(Status::Connecting));
     let options = room_options(request.passphrase.as_deref());
@@ -141,7 +130,6 @@ async fn run(
     let mut actor = Actor {
         room,
         events,
-        token,
         audio: None,
         microphone: None,
         camera: None,
@@ -213,7 +201,6 @@ struct Feed {
 struct Actor {
     room: Room,
     events: UnboundedSender<MeetingEvent>,
-    token: Arc<Mutex<String>>,
     /// Also plays the remote audio. `None` without usable audio devices.
     audio: Option<PlatformAudio>,
     /// Published on first use, then muted and unmuted.
@@ -542,7 +529,6 @@ impl Actor {
             RoomEvent::TrackSubscriptionFailed {
                 error, track_sid, ..
             } => log::warn!("could not subscribe to {track_sid}: {error}"),
-            RoomEvent::TokenRefreshed { token } => *self.token.lock() = token,
             RoomEvent::Reconnecting => self.emit(MeetingEvent::Status(Status::Reconnecting)),
             RoomEvent::Reconnected => self.emit(MeetingEvent::Status(Status::Connected)),
             // Everything else only matters for the snapshot, taken after each event.

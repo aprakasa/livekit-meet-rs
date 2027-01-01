@@ -1,7 +1,7 @@
 # /// script
 # dependencies = ["pillow==12.0.0", "resvg-py==0.2.3"]
 # ///
-"""Draws icon.ico and icon.icns from icon.svg: `uv run build-icons.py`."""
+"""Draws icon.ico, icon.icns and icon.png from icon.svg: `uv run build-icons.py`."""
 
 import io
 import re
@@ -39,3 +39,6 @@ windows[0].save(
 
 macos = [draw_for_macos(size) for size in (1024, 512, 256, 128, 64, 32)]
 macos[0].save(HERE / "icon.icns", append_images=macos[1:])
+
+# For Linux.
+draw(512).save(HERE / "icon.png")

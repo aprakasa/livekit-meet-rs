@@ -27,17 +27,15 @@ pub struct MeetApp {
 
 impl MeetApp {
     pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
-            services,
-            screen: Self::home(window, cx),
-        }
+        let screen = Self::home(&services, window, cx);
+        Self { services, screen }
     }
 
-    fn home(window: &mut Window, cx: &mut Context<Self>) -> Screen {
-        let home = cx.new(|cx| Home::new(window, cx));
-        let events = cx.subscribe_in(&home, window, |this, _, event, window, cx| {
-            let HomeEvent::Open(destination) = event;
-            this.show_pre_join(destination.clone(), window, cx);
+    fn home(services: &Services, window: &mut Window, cx: &mut Context<Self>) -> Screen {
+        let home = cx.new(|cx| Home::new(services.api_url.clone(), window, cx));
+        let events = cx.subscribe_in(&home, window, |this, _, event, window, cx| match event {
+            HomeEvent::Open(destination) => this.show_pre_join(destination.clone(), window, cx),
+            HomeEvent::UseServer(server) => this.services.api_url.clone_from(server),
         });
         Screen {
             view: home.into(),
@@ -60,7 +58,7 @@ impl MeetApp {
         let view = cx.new(|cx| PreJoin::new(services, destination, window, cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             PreJoinEvent::Back => {
-                let home = Self::home(window, cx);
+                let home = Self::home(&this.services, window, cx);
                 this.show(home, cx);
             }
             PreJoinEvent::Join(ticket) => this.show_room(ticket.clone(), window, cx),
@@ -82,7 +80,7 @@ impl MeetApp {
                 let note = Notification::error(error.clone()).autohide(false);
                 window.push_notification(note, cx);
             }
-            let home = Self::home(window, cx);
+            let home = Self::home(&this.services, window, cx);
             this.show(home, cx);
         });
         let screen = Screen {
