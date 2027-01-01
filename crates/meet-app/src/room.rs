@@ -14,7 +14,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::{Disableable, WindowExt};
+use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use meet_core::MeetingLink;
@@ -438,12 +438,27 @@ impl RoomView {
                 .gap(px(2.))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
                         .text_size(px(12.))
                         .text_color(theme::muted_text(cx))
-                        .child(if entry.is_local {
+                        .child(div().truncate().child(if entry.is_local {
                             "You".to_owned()
                         } else {
                             entry.sender.clone()
+                        }))
+                        .when(self.is_encrypted && !entry.is_encrypted, |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_color(theme::warning(cx))
+                                    .child(Icon::new(IconName::LockOpen).xsmall())
+                                    .child("Not encrypted"),
+                            )
                         }),
                 )
                 .child(div().text_size(px(14.)).child(entry.text.clone()))
