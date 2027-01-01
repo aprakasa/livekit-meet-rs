@@ -67,6 +67,7 @@ impl Guest {
             token: token(room, name),
             passphrase: passphrase.map(ToOwned::to_owned),
             microphone: false,
+            microphone_id: None,
             camera,
             background,
         };
@@ -413,6 +414,7 @@ async fn join_should_report_an_invalid_token() {
         token: "not-a-token".to_owned(),
         passphrase: None,
         microphone: false,
+        microphone_id: None,
         camera: None,
         background: Background::None,
     };

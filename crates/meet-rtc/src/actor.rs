@@ -19,13 +19,14 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
+use crate::audio::devices_of;
 use crate::background::{Background, SharedBackground};
 use crate::capture::camera::{self, CameraSource};
 use crate::capture::screen::{self, ScreenSource};
 use crate::capture::{Capture, CaptureError};
 use crate::model::{
-    AudioDevice, AudioDevices, CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent,
-    ParticipantView, Quality, Snapshot, Status,
+    CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent, ParticipantView, Quality,
+    Snapshot, Status,
 };
 use crate::video::VideoFeed;
 
@@ -50,6 +51,8 @@ pub struct JoinRequest {
     pub passphrase: Option<String>,
     /// Whether to start with the microphone on.
     pub microphone: bool,
+    /// The device to record from; `None` leaves it to the system.
+    pub microphone_id: Option<String>,
     /// The camera to start with, if any.
     pub camera: Option<CameraSource>,
     /// What the camera shows behind the user from its first frame on.
@@ -173,6 +176,9 @@ async fn run(
     actor.emit(MeetingEvent::Status(Status::Connected));
     actor.start_audio();
     actor.publish_snapshot();
+    if let Some(id) = request.microphone_id {
+        actor.handle(Command::SelectMicrophone(id)).await;
+    }
     if request.microphone {
         actor.handle(Command::SetMicrophone(true)).await;
     }
@@ -369,23 +375,7 @@ impl Actor {
     fn start_audio(&mut self) {
         match PlatformAudio::new() {
             Ok(audio) => {
-                let devices = AudioDevices {
-                    microphones: audio
-                        .recording_devices()
-                        .map(|device| AudioDevice {
-                            id: device.id.as_str().to_owned(),
-                            name: device.name,
-                        })
-                        .collect(),
-                    speakers: audio
-                        .playout_devices()
-                        .map(|device| AudioDevice {
-                            id: device.id.as_str().to_owned(),
-                            name: device.name,
-                        })
-                        .collect(),
-                };
-                self.emit(MeetingEvent::AudioDevices(devices));
+                self.emit(MeetingEvent::AudioDevices(devices_of(&audio)));
                 self.audio = Some(audio);
             }
             Err(err) => self.warn(format!("Audio is not available: {err}")),
@@ -433,6 +423,7 @@ impl Actor {
             && let Some(device) = audio.recording_devices().find(|d| d.id.as_str() == id)
         {
             audio.switch_recording_device(&device.id)?;
+            log::info!("the microphone is now {}", device.name);
         }
         Ok(())
     }
@@ -855,6 +846,7 @@ mod tests {
                 token,
                 passphrase: None,
                 microphone: false,
+                microphone_id: None,
                 camera: Some(CameraSource::Device {
                     index: CameraIndex::Index(0),
                     name: "Slow camera".to_owned(),

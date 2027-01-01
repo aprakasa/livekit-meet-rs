@@ -102,6 +102,7 @@ impl RoomView {
                 token: ticket.token,
                 passphrase: ticket.passphrase,
                 microphone: ticket.microphone,
+                microphone_id: None,
                 camera: ticket.camera.clone().filter(|_| ticket.camera_on),
                 background: ticket.background,
             },
