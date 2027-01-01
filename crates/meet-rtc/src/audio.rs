@@ -55,11 +55,47 @@ pub(crate) fn remaining<'a>(chosen: &str, devices: &'a [AudioDevice]) -> Option<
     devices.iter().find(is_chosen).or(devices.first())
 }
 
+/// What to try, in this order, when a microphone does not work: the one used
+/// before, then all others.
+pub(crate) fn alternatives<'a>(
+    broken: Option<&str>,
+    previous: Option<&str>,
+    devices: &'a [AudioDevice],
+) -> Vec<&'a AudioDevice> {
+    let (mut first, others): (Vec<_>, Vec<_>) = devices
+        .iter()
+        .filter(|device| Some(device.id.as_str()) != broken)
+        .partition(|device| Some(device.id.as_str()) == previous);
+    first.extend(others);
+    first
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::back_to_the_previous(Some("webcam"), Some("headset"), &["headset", "built-in"])]
+    #[case::without_a_previous(Some("webcam"), None, &["built-in", "headset"])]
+    #[case::broken_default(None, None, &["built-in", "webcam", "headset"])]
+    #[case::previous_is_broken(Some("webcam"), Some("webcam"), &["built-in", "headset"])]
+    fn alternatives_should_start_with_the_previous_and_skip_the_broken_one(
+        #[case] broken: Option<&str>,
+        #[case] previous: Option<&str>,
+        #[case] expected: &[&str],
+    ) {
+        let devices = ["built-in", "webcam", "headset"].map(|id| AudioDevice {
+            id: id.to_owned(),
+            name: "Device".to_owned(),
+        });
+        let ids: Vec<&str> = alternatives(broken, previous, &devices)
+            .iter()
+            .map(|device| device.id.as_str())
+            .collect();
+        assert_eq!(ids, expected);
+    }
 
     #[rstest]
     #[case::still_there(&["built-in", "headset"], Some("headset"))]

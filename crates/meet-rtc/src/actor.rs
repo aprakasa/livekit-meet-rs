@@ -19,7 +19,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
-use crate::audio::{devices_of, remaining};
+use crate::audio::{alternatives, devices_of, remaining};
 use crate::background::{Background, SharedBackground};
 use crate::capture::camera::{self, CameraSource};
 use crate::capture::screen::{self, ScreenSource};
@@ -447,18 +447,14 @@ impl Actor {
     }
 
     async fn set_microphone(&mut self, on: bool) -> Result<(), CommandError> {
+        if on {
+            self.start_recording()?;
+        }
         let Some(audio) = &self.audio else {
-            return if on {
-                Err(CommandError::NoAudioDevice)
-            } else {
-                Ok(())
-            };
+            return Ok(());
         };
         match (&self.microphone, on) {
-            (Some(track), true) => {
-                audio.start_recording()?;
-                track.unmute();
-            }
+            (Some(track), true) => track.unmute(),
             (Some(track), false) => {
                 track.mute();
                 // Also turns off the system's microphone indicator.
@@ -466,7 +462,6 @@ impl Actor {
             }
             (None, false) => {}
             (None, true) => {
-                audio.start_recording()?;
                 let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
                 let options = TrackPublishOptions {
                     source: TrackSource::Microphone,
@@ -482,14 +477,72 @@ impl Actor {
         Ok(())
     }
 
-    fn select_microphone(&mut self, id: &str) -> Result<(), CommandError> {
-        if let Some(audio) = &self.audio
-            && let Some(device) = audio.recording_devices().find(|d| d.id.as_str() == id)
-        {
-            audio.switch_recording_device(&device.id)?;
-            log::info!("the microphone is now {}", device.name);
-            self.microphone_id = Some(id.to_owned());
+    fn start_recording(&mut self) -> Result<(), CommandError> {
+        let audio = self.audio.as_ref().ok_or(CommandError::NoAudioDevice)?;
+        match audio.start_recording() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let broken = self.microphone_id.take();
+                self.replace_microphone(broken.as_deref(), err)
+            }
         }
+    }
+
+    fn select_microphone(&mut self, id: &str) -> Result<(), CommandError> {
+        let Some(audio) = &self.audio else {
+            return Ok(());
+        };
+        let device = audio.recording_devices().find(|d| d.id.as_str() == id);
+        let Some(device) = device else {
+            return Ok(());
+        };
+        if let Err(err) = audio.switch_recording_device(&device.id) {
+            return self.replace_microphone(Some(id), err);
+        }
+        log::info!("the microphone is now {}", device.name);
+        self.microphone_id = Some(id.to_owned());
+        Ok(())
+    }
+
+    /// Records with another microphone than the `broken` one, or than the system's
+    /// default if that is `None`. The SDK itself would stay with it, in silence.
+    fn replace_microphone(
+        &mut self,
+        broken: Option<&str>,
+        err: AudioError,
+    ) -> Result<(), CommandError> {
+        let audio = self.audio.as_ref().ok_or(CommandError::NoAudioDevice)?;
+        let devices = devices_of(audio).microphones;
+        let works = |device: &&AudioDevice| {
+            audio
+                .recording_devices()
+                .find(|other| other.id.as_str() == device.id)
+                .is_some_and(|other| {
+                    audio.switch_recording_device(&other.id).is_ok()
+                        && audio.start_recording().is_ok()
+                })
+        };
+        let working = alternatives(broken, self.microphone_id.as_deref(), &devices)
+            .into_iter()
+            .find(works);
+        self.microphone_id = working.map(|device| device.id.clone());
+        let Some(working) = working else {
+            // Nothing is recorded, so do not look as if it were.
+            if let Some(track) = &self.microphone {
+                track.mute();
+            }
+            return Err(err.into());
+        };
+        let name = devices
+            .iter()
+            .find(|device| Some(device.id.as_str()) == broken)
+            .map_or("The default microphone", |device| &device.name);
+        log::warn!("{name}: {err}");
+        self.warn(format!(
+            "{name} does not work here. Using {} instead.",
+            working.name
+        ));
+        self.list_audio_devices();
         Ok(())
     }
 
