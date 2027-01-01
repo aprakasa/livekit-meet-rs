@@ -1,7 +1,7 @@
 //! The user's camera, or a test pattern in its place.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nokhwa::Camera;
 use nokhwa::pixel_format::RgbAFormat;
@@ -128,16 +128,19 @@ pub(crate) async fn start(
             let resolution = camera.resolution();
             let sink = ready.start(resolution.width(), resolution.height());
             let mut compositor = Compositor::default();
+            let (mut frames, opened) = (0_u32, Instant::now());
             while !sink.is_stopped() {
                 let mut image = camera.frame()?.decode_image::<RgbAFormat>()?;
                 let (width, height) = image.dimensions();
                 let choice = *background.lock();
                 compositor.apply(choice, &mut image, (width, height))?;
                 sink.push(&image, PixelOrder::Rgba, width * 4, width, height);
+                frames += 1;
             }
             camera.stop_stream()?;
             drop(camera);
-            log::info!("camera released");
+            let seconds = opened.elapsed().as_secs_f32();
+            log::info!("camera released after {frames} frames in {seconds:.1} s");
             Ok(())
         }
         CameraSource::TestPattern => run_test_pattern(&ready.start(WIDTH, HEIGHT), &background),
