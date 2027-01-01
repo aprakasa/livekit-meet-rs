@@ -262,11 +262,12 @@ impl RoomView {
     }
 
     fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(link) = &self.link else { return };
+        let room = link.room.clone();
         let services = self.services.clone();
-        let token = self.meeting.token();
         let on = !self.snapshot.is_recording;
         self.recording_request = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = services.set_recording(on, &token).await;
+            let result = services.set_recording(on, &room).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.recording_request = None;
                 if let Err(err) = result {
