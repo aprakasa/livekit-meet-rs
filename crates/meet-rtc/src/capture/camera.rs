@@ -42,13 +42,19 @@ impl CameraSource {
 }
 
 /// The cameras of this machine, and the test pattern last. Blocks for as long
-/// as the system takes to enumerate its devices.
+/// as the system takes to enumerate its devices and, on macOS, until the user
+/// has answered whether the app may use them.
 #[must_use]
 pub fn list_cameras() -> Vec<CameraSource> {
-    let devices = nokhwa::query(ApiBackend::Auto).unwrap_or_else(|err| {
-        log::warn!("could not list cameras: {err}");
+    let devices = if ask_permission() {
+        nokhwa::query(ApiBackend::Auto).unwrap_or_else(|err| {
+            log::warn!("could not list cameras: {err}");
+            Vec::new()
+        })
+    } else {
+        log::warn!("the user does not allow access to cameras");
         Vec::new()
-    });
+    };
     devices
         .into_iter()
         .map(|device| CameraSource::Device {
@@ -57,6 +63,15 @@ pub fn list_cameras() -> Vec<CameraSource> {
         })
         .chain([CameraSource::TestPattern])
         .collect()
+}
+
+/// Only macOS asks; elsewhere, the answer is yes. It remembers the answer.
+fn ask_permission() -> bool {
+    let (answer, answered) = std::sync::mpsc::channel();
+    nokhwa::nokhwa_initialize(move |is_allowed| {
+        let _ = answer.send(is_allowed);
+    });
+    answered.recv().unwrap_or(false)
 }
 
 pub(crate) async fn start(
