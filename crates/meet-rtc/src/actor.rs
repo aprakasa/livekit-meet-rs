@@ -495,6 +495,7 @@ impl Actor {
         self.emit(MeetingEvent::Chat(ChatEntry {
             sender: display_name(&Participant::Local(participant)),
             is_local: true,
+            is_encrypted: self.room.e2ee_manager().is_dc_encryption_enabled(),
             text,
             sent_at: SystemTime::now(),
         }));
@@ -598,6 +599,7 @@ impl Actor {
                 || identity.to_string(),
                 |participant| display_name(&Participant::Remote(participant)),
             );
+        let is_encrypted = reader.info().encryption_type != EncryptionType::None;
         let events = self.events.clone();
         tokio::spawn(async move {
             match reader.read_all().await {
@@ -605,6 +607,7 @@ impl Actor {
                     let _ = events.send(MeetingEvent::Chat(ChatEntry {
                         sender,
                         is_local: false,
+                        is_encrypted,
                         text,
                         sent_at: SystemTime::now(),
                     }));

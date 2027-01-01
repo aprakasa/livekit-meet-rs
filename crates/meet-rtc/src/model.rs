@@ -98,6 +98,8 @@ pub struct ChatEntry {
     pub sender: String,
     /// Whether the user wrote it.
     pub is_local: bool,
+    /// Whether it was end-to-end encrypted on its way.
+    pub is_encrypted: bool,
     /// The message itself.
     pub text: String,
     /// When it was sent, or for others' messages when it arrived.

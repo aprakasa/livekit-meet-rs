@@ -21,8 +21,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
 use meet_rtc::{
-    Background, BgraFrame, CameraSource, Command, Encryption, JoinRequest, Meeting, MeetingEvent,
-    Snapshot, VideoFeed,
+    Background, BgraFrame, CameraSource, ChatEntry, Command, Encryption, JoinRequest, Meeting,
+    MeetingEvent, Snapshot, VideoFeed,
 };
 
 const URL: &str = "ws://127.0.0.1:7880";
@@ -129,6 +129,14 @@ impl Guest {
             (other.encryption == expected).then_some(())
         })
         .await;
+    }
+
+    async fn next_chat(&mut self) -> ChatEntry {
+        self.event(|event| match event {
+            MeetingEvent::Chat(entry) => Some(entry),
+            _ => None,
+        })
+        .await
     }
 
     fn turn_camera_on(&self) {
@@ -330,16 +338,28 @@ async fn chat_should_reach_others() {
     let ayu = Guest::join("test-chat", "Ayu", None).await;
     let mut budi = Guest::join("test-chat", "Budi", None).await;
     ayu.meeting.send(Command::SendChat("Halo é 👋".to_owned()));
-    let entry = budi
-        .event(|event| match event {
-            MeetingEvent::Chat(entry) => Some(entry),
-            _ => None,
-        })
-        .await;
+    let entry = budi.next_chat().await;
     assert_eq!(
         (entry.sender.as_str(), entry.text.as_str(), entry.is_local),
         ("Ayu", "Halo é 👋", false)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn chat_should_tell_whether_it_was_encrypted() {
+    let mut ayu = Guest::join("test-chat-encrypted", "Ayu", Some("rahasia")).await;
+    let budi = Guest::join("test-chat-encrypted", "Budi", Some("rahasia")).await;
+    let eve = Guest::join("test-chat-encrypted", "Eve", None).await;
+    budi.meeting.send(Command::SendChat("encrypted".to_owned()));
+    assert!(
+        ayu.next_chat().await.is_encrypted,
+        "Budi has the passphrase"
+    );
+    eve.meeting.send(Command::SendChat("plain".to_owned()));
+    assert!(!ayu.next_chat().await.is_encrypted, "Eve has no passphrase");
+    ayu.meeting.send(Command::SendChat("my own".to_owned()));
+    assert!(ayu.next_chat().await.is_encrypted, "Ayu has the passphrase");
 }
 
 #[tokio::test(flavor = "multi_thread")]
