@@ -61,7 +61,7 @@ impl MeetApp {
                 let home = Self::home(&this.services, window, cx);
                 this.show(home, cx);
             }
-            PreJoinEvent::Join(ticket) => this.show_room(ticket.clone(), window, cx),
+            PreJoinEvent::Join(ticket) => this.show_room((**ticket).clone(), window, cx),
         });
         let screen = Screen {
             view: view.into(),

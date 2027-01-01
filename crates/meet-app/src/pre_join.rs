@@ -34,7 +34,7 @@ pub struct Ticket {
 
 pub enum PreJoinEvent {
     Back,
-    Join(Ticket),
+    Join(Box<Ticket>),
 }
 
 /// Asks for a name and devices before entering the meeting.
@@ -125,12 +125,12 @@ impl PreJoin {
                 token,
                 passphrase,
             } => {
-                cx.emit(PreJoinEvent::Join(Ticket {
+                cx.emit(PreJoinEvent::Join(Box::new(Ticket {
                     server_url: server_url.clone(),
                     token: token.clone(),
                     passphrase: passphrase.clone(),
                     ..ticket
-                }));
+                })));
                 return;
             }
             Destination::Meeting(link) => link.clone(),
@@ -144,13 +144,13 @@ impl PreJoin {
             let _ = this.update(cx, |this, cx| {
                 this.joining = None;
                 match result {
-                    Ok(details) => cx.emit(PreJoinEvent::Join(Ticket {
+                    Ok(details) => cx.emit(PreJoinEvent::Join(Box::new(Ticket {
                         server_url: details.server_url,
                         token: details.participant_token,
                         passphrase: link.passphrase.clone(),
                         link: Some(link),
                         ..ticket
-                    })),
+                    }))),
                     Err(err) => this.error = Some(err.to_string().into()),
                 }
                 cx.notify();
