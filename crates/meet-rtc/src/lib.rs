@@ -23,5 +23,6 @@ pub use model::{
     AudioDevice, AudioDevices, CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent,
     ParticipantView, Quality, Snapshot, Status,
 };
+pub use nokhwa::utils::CameraIndex;
 pub use preview::{CameraPreview, PreviewEvent};
 pub use video::{BgraFrame, VideoFeed};

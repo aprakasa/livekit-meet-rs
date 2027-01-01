@@ -93,6 +93,7 @@ impl Settings {
             None => "No camera".to_owned(),
         };
         let (toggled, listed) = (self.room.clone(), self.room.clone());
+        let hovered = self.room.clone();
         row()
             .child(
                 Button::new("settings-camera")
@@ -111,6 +112,11 @@ impl Settings {
                 Button::new("settings-cameras")
                     .label(name)
                     .dropdown_caret(true)
+                    .on_hover(move |is_hovered, _, cx| {
+                        if *is_hovered {
+                            let _ = hovered.update(cx, RoomView::refresh_cameras);
+                        }
+                    })
                     .dropdown_menu(move |menu, _, cx| camera_items(menu, &listed, cx)),
             )
     }

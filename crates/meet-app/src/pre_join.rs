@@ -1,5 +1,7 @@
 //! The second screen: name and devices.
 
+use std::time::Duration;
+
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
@@ -17,8 +19,12 @@ use meet_ui::theme;
 
 use crate::api::Services;
 use crate::background::{self, BackgroundTiles};
+use crate::cameras;
 use crate::home::{Destination, card, column, corner_menu, error_text};
 use crate::preview::Preview;
+
+/// How often to look for cameras that were plugged in or out.
+const CAMERA_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Everything needed to enter a room.
 #[derive(Clone)]
@@ -90,18 +96,22 @@ impl PreJoin {
                 cx.notify();
             });
         });
-        let listing = services.runtime.spawn_blocking(meet_rtc::list_cameras);
         let preview = cx.new(|_| Preview::new(services.runtime.clone()));
+        let runtime = services.runtime.clone();
         let list_cameras = cx.spawn_in(window, async move |this, cx| {
-            let cameras = listing.await.unwrap_or_default();
-            let _ = this.update_in(cx, |this, window, cx| {
-                // Without a real camera, video starts turned off.
-                this.camera_on = matches!(cameras.first(), Some(CameraSource::Device { .. }));
-                this.camera = cameras.first().cloned();
-                this.cameras = cameras;
-                this.update_preview(window, cx);
-                cx.notify();
-            });
+            loop {
+                let listing = runtime.spawn_blocking(meet_rtc::list_cameras);
+                let cameras = listing.await.ok().flatten();
+                let shown = this.update_in(cx, |this, window, cx| {
+                    if let Some(cameras) = cameras {
+                        this.show_cameras(cameras, window, cx);
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(CAMERA_INTERVAL).await;
+            }
         });
         Self {
             services,
@@ -122,6 +132,33 @@ impl PreJoin {
             _list_cameras: list_cameras,
             _subscription: subscription,
         }
+    }
+
+    fn show_cameras(
+        &mut self,
+        cameras: Vec<CameraSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cameras == self.cameras {
+            return;
+        }
+        let is_first = self.cameras.is_empty();
+        let chosen = self.camera.as_ref();
+        let camera = cameras::choose(chosen, self.camera_on, &self.cameras, &cameras);
+        if is_first {
+            // Without a real camera, video starts turned off.
+            self.camera_on = matches!(camera, Some(CameraSource::Device { .. }));
+        } else if camera != self.camera {
+            // Nobody should be seen by a camera they did not choose.
+            self.camera_on = false;
+        }
+        self.cameras = cameras;
+        if camera != self.camera {
+            self.camera = camera;
+            self.update_preview(window, cx);
+        }
+        cx.notify();
     }
 
     fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {

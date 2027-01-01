@@ -55,28 +55,29 @@ impl CameraSource {
     }
 }
 
-/// The cameras of this machine, and the test pattern last. Blocks for as long
-/// as the system takes to enumerate its devices and, on macOS, until the user
-/// has answered whether the app may use them.
+/// The cameras of this machine, and the test pattern last, or `None` if the
+/// system cannot tell right now. Blocks for as long as the system takes to
+/// enumerate its devices and, on macOS, until the user has answered whether the
+/// app may use them.
 #[must_use]
-pub fn list_cameras() -> Vec<CameraSource> {
+pub fn list_cameras() -> Option<Vec<CameraSource>> {
     let devices = if ask_permission() {
-        nokhwa::query(ApiBackend::Auto).unwrap_or_else(|err| {
-            log::warn!("could not list cameras: {err}");
-            Vec::new()
-        })
+        nokhwa::query(ApiBackend::Auto)
+            .inspect_err(|err| log::warn!("could not list cameras: {err}"))
+            .ok()?
     } else {
         log::warn!("the user does not allow access to cameras");
         Vec::new()
     };
-    devices
+    let cameras = devices
         .iter()
         .map(|device| CameraSource::Device {
             index: lasting_index(device),
             name: device.human_name(),
         })
         .chain([CameraSource::TestPattern])
-        .collect()
+        .collect();
+    Some(cameras)
 }
 
 /// Positions in the list shift when a camera is unplugged, and would then open

@@ -6,6 +6,7 @@ mod api;
 mod app_menu;
 mod appearance;
 mod background;
+mod cameras;
 mod home;
 mod meet_app;
 mod pre_join;

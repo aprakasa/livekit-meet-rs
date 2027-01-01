@@ -26,6 +26,7 @@ use meet_ui::{ParticipantTile, TileKind, VideoFit, VideoView, grid, theme};
 
 use crate::api::Services;
 use crate::appearance;
+use crate::cameras;
 use crate::pre_join::Ticket;
 
 const CHAT_WIDTH: f32 = 320.;
@@ -169,6 +170,10 @@ impl RoomView {
                     let note = Notification::info("This meeting is being recorded");
                     window.push_notification(note, cx);
                 }
+                // A camera may have gone off because it was unplugged.
+                if snapshot.local.camera != self.snapshot.local.camera {
+                    self.refresh_cameras(cx);
+                }
                 self.snapshot = snapshot;
                 self.sync_videos(window, cx);
             }
@@ -293,6 +298,32 @@ impl RoomView {
     }
 
     /// Windows come and go, so the list is read again whenever it may be needed.
+    /// Looks for cameras that were plugged in or out.
+    fn refresh_cameras(&mut self, cx: &mut Context<Self>) {
+        let listing = self.services.runtime.spawn_blocking(meet_rtc::list_cameras);
+        cx.spawn(async move |this, cx| {
+            let cameras = listing.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                if let Some(cameras) = cameras {
+                    this.show_cameras(cameras, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_cameras(&mut self, cameras: Vec<CameraSource>, cx: &mut Context<Self>) {
+        let is_on = self.snapshot.local.camera != CameraState::Off;
+        let camera = cameras::choose(self.camera.as_ref(), is_on, &self.cameras, &cameras);
+        if is_on && camera != self.camera {
+            // Nobody should be seen by a camera they did not choose.
+            self.meeting.send(Command::SetCamera(None));
+        }
+        self.camera = camera;
+        self.cameras = cameras;
+        cx.notify();
+    }
+
     fn refresh_screens(&mut self, cx: &mut Context<Self>) {
         let listing = self.services.runtime.spawn_blocking(meet_rtc::list_screens);
         cx.spawn(async move |this, cx| {
@@ -559,7 +590,8 @@ impl RoomView {
                     .icon(IconName::Settings)
                     .label("Settings")
                     .disabled(!is_ready)
-                    .on_click(cx.listener(|_, _, window, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.refresh_cameras(cx);
                         settings::open(&cx.entity(), window, cx);
                     })),
             )
@@ -602,11 +634,19 @@ impl RoomView {
 
     fn camera_menu(cx: &mut Context<Self>) -> impl IntoElement {
         let room = cx.weak_entity();
-        Button::new("cameras")
+        let button = Button::new("cameras")
             .ghost()
             .icon(IconName::ChevronUp)
-            .tooltip("Cameras")
-            .dropdown_menu(move |menu, _, cx| camera_items(menu, &room, cx))
+            .tooltip("Cameras");
+        // A button cannot have both a tooltip and a listener of its own.
+        div()
+            .id("camera-menu")
+            .on_hover(cx.listener(|this, is_hovered, _, cx| {
+                if *is_hovered {
+                    this.refresh_cameras(cx);
+                }
+            }))
+            .child(button.dropdown_menu(move |menu, _, cx| camera_items(menu, &room, cx)))
     }
 
     fn screen_button(&self, is_ready: bool, cx: &mut Context<Self>) -> AnyElement {
