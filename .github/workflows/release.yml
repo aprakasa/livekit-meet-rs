@@ -1,28 +1,16 @@
-# Builds the packages for every platform. A tag such as v1.2.0 also runs all checks
-# and drafts a release, which is then published by hand.
+# Runs for version tags such as v1.2.0 only: all checks, the packages for every
+# platform, and a draft of the release, which is then published by hand.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
-  # Changes to the packaging are tried out before they are merged.
-  pull_request:
-    paths:
-      - .github/install-linux-deps.sh
-      - .github/workflows/release.yml
-      - crates/meet-app/build.rs
-      - crates/meet-app/macos/**
-      - packaging/**
-      - rust-toolchain.toml
-      - scripts/**
-  workflow_dispatch:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: read
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -30,7 +18,6 @@ env:
 jobs:
   check:
     name: Check
-    if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
 
   build:
@@ -52,7 +39,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Check that the tag matches Cargo.toml
-        if: github.ref_type == 'tag'
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - name: Install the libraries that Linux needs
@@ -74,7 +60,6 @@ jobs:
 
   draft:
     name: Draft the release
-    if: github.ref_type == 'tag'
     needs: [check, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
