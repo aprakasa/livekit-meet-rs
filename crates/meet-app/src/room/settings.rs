@@ -10,10 +10,10 @@ use gpui_component::menu::DropdownMenu;
 use gpui_component::{Disableable, WindowExt};
 use gpui_kit_assets::IconName;
 
-use meet_rtc::{AudioDevice, Background, Command};
+use meet_rtc::{AudioDevice, Background, CameraState, Command};
 use meet_ui::theme;
 
-use super::{RoomView, camera_items, microphone_items, speaker_items};
+use super::{RoomView, camera_icon, camera_items, microphone_items, speaker_items};
 
 use crate::background::{self, BackgroundTiles};
 
@@ -87,7 +87,7 @@ impl Settings {
     }
 
     fn camera(&self, room: &RoomView) -> impl IntoElement {
-        let is_on = room.snapshot.local.camera;
+        let camera = room.snapshot.local.camera;
         let name = match &room.camera {
             Some(camera) => camera.name().to_owned(),
             None => "No camera".to_owned(),
@@ -96,12 +96,11 @@ impl Settings {
         row()
             .child(
                 Button::new("settings-camera")
-                    .icon(if is_on {
-                        IconName::Video
-                    } else {
-                        IconName::VideoOff
+                    .icon(camera_icon(camera))
+                    .label(match camera {
+                        CameraState::Off | CameraState::Starting => "Turn on",
+                        CameraState::On => "Turn off",
                     })
-                    .label(if is_on { "Turn off" } else { "Turn on" })
                     .disabled(room.camera.is_none())
                     .on_click(move |_, _, cx| {
                         let _ = toggled.update(cx, |room, _| room.toggle_camera());

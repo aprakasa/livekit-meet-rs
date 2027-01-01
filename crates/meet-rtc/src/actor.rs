@@ -23,8 +23,8 @@ use crate::capture::camera::{self, CameraSource};
 use crate::capture::screen::{self, ScreenSource};
 use crate::capture::{Capture, CaptureError};
 use crate::model::{
-    AudioDevice, AudioDevices, ChatEntry, Encryption, LocalMedia, MeetingEvent, ParticipantView,
-    Quality, Snapshot, Status,
+    AudioDevice, AudioDevices, CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent,
+    ParticipantView, Quality, Snapshot, Status,
 };
 use crate::video::VideoFeed;
 
@@ -84,9 +84,19 @@ impl Meeting {
     /// [`MeetingEvent::Ended`].
     #[must_use]
     pub fn join(runtime: &Handle, request: JoinRequest) -> (Self, UnboundedReceiver<MeetingEvent>) {
+        let open_camera =
+            |source, background, failures| camera::start(source, background, failures).boxed();
+        Self::join_with(runtime, request, Box::new(open_camera))
+    }
+
+    fn join_with(
+        runtime: &Handle,
+        request: JoinRequest,
+        open_camera: OpenCamera,
+    ) -> (Self, UnboundedReceiver<MeetingEvent>) {
         let (commands, command_rx) = unbounded_channel();
         let (events, event_rx) = unbounded_channel();
-        runtime.spawn(run(request, command_rx, events));
+        runtime.spawn(run(request, open_camera, command_rx, events));
         (Self { commands }, event_rx)
     }
 
@@ -105,6 +115,7 @@ impl Meeting {
 
 async fn run(
     mut request: JoinRequest,
+    open_camera: OpenCamera,
     mut commands: UnboundedReceiver<Command>,
     events: UnboundedSender<MeetingEvent>,
 ) {
@@ -144,7 +155,9 @@ async fn run(
         events,
         audio: None,
         microphone: None,
+        open_camera,
         camera: None,
+        starting_camera: None,
         background: Arc::new(Mutex::new(request.background)),
         screen: None,
         starting_screen: None,
@@ -200,6 +213,13 @@ struct LocalVideo {
 
 type StartingCapture = BoxFuture<'static, Result<Capture, CaptureError>>;
 
+/// [`camera::start`], or what stands in for it in tests.
+type OpenCamera = Box<
+    dyn Fn(CameraSource, SharedBackground, UnboundedSender<CaptureError>) -> StartingCapture
+        + Send
+        + Sync,
+>;
+
 /// Never resolves while nothing is starting.
 async fn until_started(starting: &mut Option<StartingCapture>) -> Result<Capture, CaptureError> {
     match starting {
@@ -222,7 +242,10 @@ struct Actor {
     audio: Option<PlatformAudio>,
     /// Published on first use, then muted and unmuted.
     microphone: Option<LocalAudioTrack>,
+    open_camera: OpenCamera,
     camera: Option<LocalVideo>,
+    /// Set until the camera is open, which takes some of them seconds.
+    starting_camera: Option<StartingCapture>,
     background: SharedBackground,
     screen: Option<LocalVideo>,
     /// Set until the first frame. That can take long: the user may have to choose
@@ -256,13 +279,20 @@ impl Actor {
                     Some(RoomEvent::Disconnected { reason }) => return describe(reason.into()),
                     Some(event) => self.on_room_event(event),
                 },
+                started = until_started(&mut self.starting_camera) => {
+                    self.starting_camera = None;
+                    if let Err(err) = self.publish_camera(started).await {
+                        self.warn(err);
+                    }
+                }
                 started = until_started(&mut self.starting_screen) => {
                     self.starting_screen = None;
                     if let Err(err) = self.publish_screen(started).await {
                         self.warn(err);
                     }
                 }
-                Some((source, error)) = failures.recv() => {                    self.warn(error);
+                Some((source, error)) = failures.recv() => {
+                    self.warn(error);
                     self.stop_video(source).await;
                 }
                 _ = decryption_retry.tick() => {
@@ -282,6 +312,7 @@ impl Actor {
 
     async fn shut_down(&mut self) {
         self.camera = None;
+        self.starting_camera = None;
         self.screen = None;
         self.starting_screen = None;
         self.feeds.clear();
@@ -296,11 +327,13 @@ impl Actor {
         let result = match command {
             Command::SetMicrophone(on) => self.set_microphone(on).await,
             Command::SetCamera(source) => {
+                self.starting_camera = None;
                 self.stop_video(TrackSource::Camera).await;
-                match source {
-                    Some(source) => self.start_camera(source).await,
-                    None => Ok(()),
-                }
+                self.starting_camera = source.map(|source| {
+                    let failures = self.failures_of(TrackSource::Camera);
+                    (self.open_camera)(source, self.background.clone(), failures)
+                });
+                Ok(())
             }
             Command::SetBackground(background) => {
                 *self.background.lock() = background;
@@ -403,13 +436,11 @@ impl Actor {
         Ok(())
     }
 
-    async fn start_camera(&mut self, source: CameraSource) -> Result<(), CommandError> {
-        let capture = camera::start(
-            source,
-            self.background.clone(),
-            self.failures_of(TrackSource::Camera),
-        )
-        .await?;
+    async fn publish_camera(
+        &mut self,
+        started: Result<Capture, CaptureError>,
+    ) -> Result<(), CommandError> {
+        let capture = started?;
         let options = TrackPublishOptions {
             source: TrackSource::Camera,
             simulcast: true,
@@ -664,7 +695,13 @@ impl Actor {
                 .collect(),
             local: LocalMedia {
                 microphone: self.microphone.as_ref().is_some_and(|mic| !mic.is_muted()),
-                camera: self.camera.is_some(),
+                camera: if self.camera.is_some() {
+                    CameraState::On
+                } else if self.starting_camera.is_some() {
+                    CameraState::Starting
+                } else {
+                    CameraState::Off
+                },
                 screen: self.screen.is_some(),
                 background: *self.background.lock(),
             },
@@ -770,9 +807,157 @@ enum CommandError {
 
 #[cfg(test)]
 mod tests {
+    use livekit_api::access_token::{AccessToken, VideoGrants};
+    use nokhwa::utils::CameraIndex;
     use rstest::rstest;
+    use tokio::time::timeout;
+
+    use crate::capture::start_when_told;
 
     use super::*;
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// A meeting with a camera that opens when told, like one that is slow.
+    struct SlowStart {
+        meeting: Meeting,
+        events: UnboundedReceiver<MeetingEvent>,
+        /// Lets the camera open.
+        open: std::sync::mpsc::Sender<()>,
+        /// Tells when the camera has been released.
+        released: UnboundedReceiver<()>,
+    }
+
+    impl SlowStart {
+        /// Joins with the camera on, and returns while it is still opening.
+        async fn join(room: &str) -> Self {
+            let grants = VideoGrants {
+                room: room.to_owned(),
+                room_join: true,
+                ..Default::default()
+            };
+            let token = AccessToken::with_api_key("devkey", "secret")
+                .with_identity("Ayu")
+                .with_grants(grants)
+                .to_jwt()
+                .unwrap();
+            let request = JoinRequest {
+                server_url: "ws://127.0.0.1:7880".to_owned(),
+                token,
+                passphrase: None,
+                microphone: false,
+                camera: Some(CameraSource::Device {
+                    index: CameraIndex::Index(0),
+                    name: "Slow camera".to_owned(),
+                }),
+                background: Background::None,
+            };
+            let (open, told) = std::sync::mpsc::channel();
+            let (begin, mut opening) = unbounded_channel();
+            let (release, released) = unbounded_channel();
+            let told = Arc::new(Mutex::new(told));
+            let open_camera: OpenCamera =
+                Box::new(move |source, background, failures| match source {
+                    CameraSource::Device { .. } => {
+                        start_when_told(begin.clone(), told.clone(), release.clone(), failures)
+                            .boxed()
+                    }
+                    CameraSource::TestPattern => {
+                        camera::start(source, background, failures).boxed()
+                    }
+                });
+            let (meeting, events) = Meeting::join_with(&Handle::current(), request, open_camera);
+            let mut this = Self {
+                meeting,
+                events,
+                open,
+                released,
+            };
+            this.event(|event| matches!(event, MeetingEvent::Status(Status::Connected)))
+                .await;
+            // A start that is cancelled earlier has no camera to release.
+            timeout(PATIENCE, opening.recv()).await.unwrap();
+            this
+        }
+
+        /// Waits for such an event, and returns the states of the camera until then.
+        async fn event(&mut self, is_it: impl Fn(&MeetingEvent) -> bool) -> Vec<CameraState> {
+            let mut states = Vec::new();
+            let search = async {
+                loop {
+                    let event = self.events.recv().await.expect("the meeting goes on");
+                    if let MeetingEvent::Snapshot(snapshot) = &event {
+                        states.push(snapshot.local.camera);
+                    }
+                    if is_it(&event) {
+                        return;
+                    }
+                }
+            };
+            timeout(PATIENCE, search).await.expect("in time");
+            states
+        }
+
+        async fn camera(&mut self, expected: CameraState) {
+            self.event(|event| {
+                matches!(event, MeetingEvent::Snapshot(now) if now.local.camera == expected)
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a LiveKit dev server"]
+    async fn leaving_should_not_wait_for_the_camera() {
+        let mut ayu = SlowStart::join("test-slow-leave").await;
+        ayu.meeting.send(Command::Leave);
+        ayu.event(|event| matches!(event, MeetingEvent::Ended { error: None }))
+            .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a LiveKit dev server"]
+    async fn chat_should_not_wait_for_the_camera() {
+        let mut ayu = SlowStart::join("test-slow-chat").await;
+        ayu.meeting.send(Command::SendChat("Hi".to_owned()));
+        ayu.event(|event| matches!(event, MeetingEvent::Chat(_)))
+            .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a LiveKit dev server"]
+    async fn camera_should_be_on_once_it_has_opened() {
+        let mut ayu = SlowStart::join("test-slow-open").await;
+        ayu.camera(CameraState::Starting).await;
+        ayu.open.send(()).unwrap();
+        ayu.camera(CameraState::On).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a LiveKit dev server"]
+    async fn camera_should_stay_off_when_turned_off_while_it_opens() {
+        let mut ayu = SlowStart::join("test-slow-off").await;
+        ayu.camera(CameraState::Starting).await;
+        ayu.meeting.send(Command::SetCamera(None));
+        ayu.camera(CameraState::Off).await;
+        ayu.open.send(()).unwrap();
+        timeout(PATIENCE, ayu.released.recv()).await.unwrap();
+        ayu.meeting.send(Command::SendChat("Still off?".to_owned()));
+        let states = ayu
+            .event(|event| matches!(event, MeetingEvent::Chat(_)))
+            .await;
+        assert!(!states.contains(&CameraState::On), "{states:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a LiveKit dev server"]
+    async fn switching_should_not_wait_for_the_slow_camera() {
+        let mut ayu = SlowStart::join("test-slow-switch").await;
+        ayu.camera(CameraState::Starting).await;
+        let other = CameraSource::TestPattern;
+        ayu.meeting.send(Command::SetCamera(Some(other)));
+        ayu.camera(CameraState::On).await;
+    }
 
     #[test]
     fn describe_should_be_silent_when_the_user_left() {

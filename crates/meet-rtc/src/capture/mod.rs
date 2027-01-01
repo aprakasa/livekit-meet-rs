@@ -147,6 +147,28 @@ where
     }
 }
 
+/// Stands in for a slow camera: opens when told and then sends nothing. Like a
+/// real one, it does not notice before then that nobody wants it any more.
+#[cfg(test)]
+pub async fn start_when_told(
+    opening: mpsc::UnboundedSender<()>,
+    told: Arc<parking_lot::Mutex<std::sync::mpsc::Receiver<()>>>,
+    released: mpsc::UnboundedSender<()>,
+    failures: mpsc::UnboundedSender<CaptureError>,
+) -> Result<Capture, CaptureError> {
+    spawn("test-camera", false, failures, move |ready| {
+        let _ = opening.send(());
+        let _ = told.lock().recv();
+        let sink = ready.start(2, 2);
+        while !sink.is_stopped() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = released.send(());
+        Ok(())
+    })
+    .await
+}
+
 struct Ready {
     tx: Option<oneshot::Sender<(NativeVideoSource, VideoResolution)>>,
     stop: Arc<AtomicBool>,

@@ -19,8 +19,8 @@ use gpui_kit_assets::IconName;
 
 use meet_core::MeetingLink;
 use meet_rtc::{
-    AudioDevice, AudioDevices, CameraSource, ChatEntry, Command, Encryption, JoinRequest, Meeting,
-    MeetingEvent, ParticipantView, ScreenSource, Snapshot, Status, VideoFeed,
+    AudioDevice, AudioDevices, CameraSource, CameraState, ChatEntry, Command, Encryption,
+    JoinRequest, Meeting, MeetingEvent, ParticipantView, ScreenSource, Snapshot, Status, VideoFeed,
 };
 use meet_ui::{ParticipantTile, TileKind, VideoFit, VideoView, grid, theme};
 
@@ -216,7 +216,8 @@ impl RoomView {
     }
 
     fn toggle_camera(&mut self) {
-        let camera = self.camera.clone().filter(|_| !self.snapshot.local.camera);
+        let is_on = self.snapshot.local.camera == CameraState::On;
+        let camera = self.camera.clone().filter(|_| !is_on);
         self.meeting.send(Command::SetCamera(camera));
     }
 
@@ -234,7 +235,7 @@ impl RoomView {
 
     fn select_camera(&mut self, camera: &CameraSource, cx: &mut Context<Self>) {
         self.camera = Some(camera.clone());
-        if self.snapshot.local.camera {
+        if self.snapshot.local.camera == CameraState::On {
             self.meeting.send(Command::SetCamera(self.camera.clone()));
         }
         cx.notify();
@@ -528,11 +529,7 @@ impl RoomView {
             .child(Self::audio_menu(cx))
             .child(
                 Button::new("camera")
-                    .icon(if local.camera {
-                        IconName::Video
-                    } else {
-                        IconName::VideoOff
-                    })
+                    .icon(camera_icon(local.camera))
                     .label("Camera")
                     .tooltip(SHORTCUTS[1])
                     .disabled(!is_ready || self.camera.is_none())
@@ -688,6 +685,13 @@ fn audio_items(
                 }),
         )
     })
+}
+
+fn camera_icon(camera: CameraState) -> IconName {
+    match camera {
+        CameraState::Off | CameraState::Starting => IconName::VideoOff,
+        CameraState::On => IconName::Video,
+    }
 }
 
 fn camera_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> PopupMenu {

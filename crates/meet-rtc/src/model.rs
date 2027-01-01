@@ -67,13 +67,25 @@ pub struct ParticipantView {
     pub screen: Option<VideoFeed>,
 }
 
+/// What the user's camera is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraState {
+    /// Nobody sees the user.
+    #[default]
+    Off,
+    /// It is being opened, which can take seconds. Turning it off cancels that.
+    Starting,
+    /// Others see its picture.
+    On,
+}
+
 /// What the local participant is currently publishing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LocalMedia {
     /// Whether the microphone is live.
     pub microphone: bool,
-    /// Whether the camera is on.
-    pub camera: bool,
+    /// Whether the camera is on, or about to be.
+    pub camera: CameraState,
     /// Whether a screen or window is shared.
     pub screen: bool,
     /// What the camera shows behind the user.
