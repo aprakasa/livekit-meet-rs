@@ -1,6 +1,6 @@
 //! Whether the app is light, dark, or like the rest of the system.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::{fs, io};
 
 use gpui::{Anchor, App, Global, IntoElement, Window, WindowAppearance};
@@ -10,6 +10,11 @@ use gpui_component::{Side, ThemeMode};
 use gpui_kit_assets::IconName;
 
 use meet_ui::theme;
+
+use crate::storage;
+
+/// The name of the file that remembers the choice.
+const FILE: &str = "appearance";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Appearance {
@@ -63,28 +68,21 @@ impl Appearance {
     }
 
     fn save(self, file: &Path) -> io::Result<()> {
-        if let Some(folder) = file.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        fs::write(file, self.name())
+        storage::write(file, self.name())
     }
-}
-
-/// Where the choice outlives the app.
-fn file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("livekit-meet").join("appearance"))
 }
 
 /// Applies the last choice, and keeps up when the system's appearance changes.
 pub fn init(window: &mut Window, cx: &mut App) {
-    let appearance = file().map_or_else(Appearance::default, |file| Appearance::load(&file));
+    let appearance =
+        storage::file(FILE).map_or_else(Appearance::default, |file| Appearance::load(&file));
     set(appearance, window, cx);
     window.observe_window_appearance(apply).detach();
 }
 
 fn choose(appearance: Appearance, window: &mut Window, cx: &mut App) {
     set(appearance, window, cx);
-    if let Some(file) = file()
+    if let Some(file) = storage::file(FILE)
         && let Err(err) = appearance.save(&file)
     {
         log::warn!("could not remember the appearance: {err}");

@@ -12,7 +12,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use meet_core::MeetingLink;
 use meet_ui::theme;
 
-use crate::appearance;
+use crate::{appearance, server};
 
 /// Where the user wants to go.
 #[derive(Clone)]
@@ -29,6 +29,8 @@ pub enum Destination {
 
 pub enum HomeEvent {
     Open(Destination),
+    /// Get tokens from the LiveKit Meet server at this address from now on.
+    UseServer(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -40,6 +42,10 @@ enum Tab {
 pub struct Home {
     tab: Tab,
     encrypted: bool,
+    meet_server: String,
+    /// Shown while the user changes it.
+    is_changing_server: bool,
+    new_server: Entity<InputState>,
     code: Entity<InputState>,
     server_url: Entity<InputState>,
     token: Entity<InputState>,
@@ -51,7 +57,7 @@ pub struct Home {
 impl EventEmitter<HomeEvent> for Home {}
 
 impl Home {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(meet_server: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut input = |placeholder: &'static str, masked: bool| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -59,14 +65,18 @@ impl Home {
                     .masked(masked)
             })
         };
+        let new_server = input(server::short_name(server::DEFAULT), false);
         let code = input("Meeting code or link", false);
         let server_url = input("wss://my-project.livekit.cloud", false);
         let token = input("Token", true);
         let passphrase = input("Encryption passphrase (optional)", true);
 
-        let subscriptions = [&code, &server_url, &token, &passphrase]
+        let subscriptions = [&new_server, &code, &server_url, &token, &passphrase]
             .map(|input| {
-                cx.subscribe(input, |this, _, event, cx| match event {
+                cx.subscribe(input, |this, input, event, cx| match event {
+                    InputEvent::PressEnter { .. } if input == this.new_server => {
+                        this.use_server(cx);
+                    }
                     InputEvent::PressEnter { .. } => this.join(cx),
                     InputEvent::Change => {
                         this.error = None;
@@ -79,6 +89,9 @@ impl Home {
         Self {
             tab: Tab::Meeting,
             encrypted: false,
+            meet_server,
+            is_changing_server: false,
+            new_server,
             code,
             server_url,
             token,
@@ -107,6 +120,29 @@ impl Home {
                 cx.notify();
             }
         }
+    }
+
+    fn change_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = server::short_name(&self.meet_server).to_owned();
+        self.new_server.update(cx, |input, cx| {
+            input.set_value(current, window, cx);
+            input.focus(window, cx);
+        });
+        self.is_changing_server = true;
+        cx.notify();
+    }
+
+    fn use_server(&mut self, cx: &mut Context<Self>) {
+        if let Some(server) = server::parse(&self.new_server.read(cx).value()) {
+            server::remember(&server);
+            self.meet_server.clone_from(&server);
+            self.is_changing_server = false;
+            self.error = None;
+            cx.emit(HomeEvent::UseServer(server));
+        } else {
+            self.error = Some("enter an address such as meet.example.com".into());
+        }
+        cx.notify();
     }
 
     fn custom_destination(&self, cx: &Context<Self>) -> Result<Destination, String> {
@@ -175,6 +211,36 @@ impl Home {
                             .label("Join")
                             .on_click(cx.listener(|this, _, _, cx| this.join(cx))),
                     ),
+            )
+            .child(self.server_row(cx))
+    }
+
+    /// Which LiveKit Meet the meetings are on, and the way to change it.
+    fn server_row(&self, cx: &mut Context<Self>) -> Div {
+        let row = div().flex().items_center().gap(px(8.));
+        if self.is_changing_server {
+            return row
+                .child(div().flex_1().child(Input::new(&self.new_server)))
+                .child(
+                    Button::new("use-server")
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, _, cx| this.use_server(cx))),
+                );
+        }
+        row.text_size(px(14.))
+            .text_color(theme::muted_text(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(format!("Server: {}", server::short_name(&self.meet_server))),
+            )
+            .child(
+                Button::new("change-server")
+                    .ghost()
+                    .small()
+                    .label("Change")
+                    .on_click(cx.listener(|this, _, window, cx| this.change_server(window, cx))),
             )
     }
 

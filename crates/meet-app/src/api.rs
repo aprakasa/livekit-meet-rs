@@ -1,4 +1,4 @@
-//! The app's side of `meet-server`'s API.
+//! The app's side of LiveKit Meet's API.
 
 use std::time::Duration;
 
@@ -8,13 +8,13 @@ use tokio::runtime::Handle;
 
 use meet_core::ConnectionDetails;
 
-const DEFAULT_API_URL: &str = "http://127.0.0.1:3000";
+use crate::server;
 
 /// What the screens need from the outside world.
 #[derive(Clone)]
 pub struct Services {
     pub runtime: Handle,
-    /// Base URL of `meet-server`, also used for meeting links.
+    /// The LiveKit Meet server's address, also used for meeting links.
     pub api_url: String,
     http: Client,
 }
@@ -23,10 +23,7 @@ impl Services {
     pub fn new(runtime: Handle) -> Self {
         Self {
             runtime,
-            api_url: std::env::var("MEET_API_URL")
-                .ok()
-                .filter(|url| !url.is_empty())
-                .unwrap_or_else(|| DEFAULT_API_URL.to_owned()),
+            api_url: server::load(),
             http: Client::new(),
         }
     }
@@ -50,7 +47,7 @@ impl Services {
     }
 
     fn endpoint(&self, path: &str) -> String {
-        format!("{}/api/{path}", self.api_url.trim_end_matches('/'))
+        format!("{}/api/{path}", self.api_url)
     }
 
     /// Runs the whole request on tokio, as GPUI's executor has no reactor.

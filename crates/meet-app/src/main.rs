@@ -9,6 +9,8 @@ mod home;
 mod meet_app;
 mod pre_join;
 mod room;
+mod server;
+mod storage;
 #[cfg(windows)]
 mod title_bar;
 
