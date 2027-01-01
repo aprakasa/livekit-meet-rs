@@ -8,3 +8,8 @@ CXXFLAGS_x86_64_pc_windows_msvc = "/DNTDDI_WIN11_GE=0x0A000010"
 # program has to agree on that.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# WebRTC adds methods to Objective-C classes. The linker drops them without this,
+# and calling them crashes.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-ObjC"]

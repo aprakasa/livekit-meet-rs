@@ -17,12 +17,14 @@ meet-ui = { path = "crates/meet-ui" }
 
 # UI. gpui-component pins an exact gpui release, so bump these together.
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+# Without these, macOS shows no text and Linux no windows.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui-component = "1.2.0"
 gpui-kit-assets = "1.2.0"
 
 # LiveKit
-livekit = { version = "0.15.0", features = ["rustls-tls-native-roots"] }
+# The main loop is for Linux, where sharing a screen goes through GLib.
+livekit = { version = "0.15.0", features = ["glib-main-loop", "rustls-tls-native-roots"] }
 livekit-api = { version = "0.12.3", features = ["rustls-tls-native-roots"] }
 livekit-protocol = "0.13.0"
 
