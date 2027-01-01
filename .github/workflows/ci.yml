@@ -1,41 +1,111 @@
+# Checks everything, for each change and again as part of a release.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  # Nothing here reads debug info, and it takes most of the cache.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
-  check:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - run: rustup toolchain install
+      - name: Check that the packages can include every license
+        run: |
+          for system in pc-windows-msvc apple-darwin unknown-linux-gnu; do
+            for processor in x86_64 aarch64; do
+              python3 scripts/licenses.py "$processor-$system" "licenses/$processor-$system"
+            done
+          done
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install the libraries that Linux needs
         if: runner.os == 'Linux'
         run: .github/install-linux-deps.sh
-
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - run: cargo fmt --all --check
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-      - name: Bundle the app
-        if: runner.os == 'macOS'
-        run: crates/meet-app/macos/bundle.sh
+  meetings:
+    name: Meetings and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/install-linux-deps.sh
+      - run: rustup toolchain install && rustup component add llvm-tools
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Start a LiveKit server
+        env:
+          VERSION: 1.14.1
+          SHA256: 29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o livekit.tar.gz "https://github.com/livekit/livekit/releases/download/v$VERSION/livekit_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  livekit.tar.gz" | sha256sum --check
+          tar -xzf livekit.tar.gz livekit-server
+          ./livekit-server --dev > livekit.log 2>&1 &
+          curl -sSf --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:7880
+      # Also runs the tests that are ignored elsewhere, since they need the server.
+      - name: Test and measure coverage
+        shell: bash
+        run: |
+          cargo llvm-cov --workspace --locked -- --include-ignored
+          cargo llvm-cov report | tee coverage.txt
+          { echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Show the server's log
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/livekit.log"
