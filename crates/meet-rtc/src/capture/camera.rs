@@ -6,8 +6,8 @@ use std::time::Duration;
 use nokhwa::Camera;
 use nokhwa::pixel_format::RgbAFormat;
 use nokhwa::utils::{
-    ApiBackend, CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType,
-    Resolution,
+    ApiBackend, CameraFormat, CameraIndex, CameraInfo, FrameFormat, RequestedFormat,
+    RequestedFormatType, Resolution,
 };
 use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::mpsc;
@@ -35,7 +35,7 @@ static IN_USE: Mutex<()> = Mutex::new(());
 pub enum CameraSource {
     /// A real camera.
     Device {
-        /// Selects it in the system.
+        /// Selects it in the system, also after other cameras have come or gone.
         index: CameraIndex,
         /// The system's name for it.
         name: String,
@@ -70,13 +70,25 @@ pub fn list_cameras() -> Vec<CameraSource> {
         Vec::new()
     };
     devices
-        .into_iter()
+        .iter()
         .map(|device| CameraSource::Device {
-            index: device.index().clone(),
+            index: lasting_index(device),
             name: device.human_name(),
         })
         .chain([CameraSource::TestPattern])
         .collect()
+}
+
+/// Positions in the list shift when a camera is unplugged, and would then open
+/// another one. Windows and macOS have an id for each device instead; on Linux,
+/// the index is the number of the device file, which stays.
+fn lasting_index(device: &CameraInfo) -> CameraIndex {
+    let id = device.misc();
+    if id.is_empty() {
+        device.index().clone()
+    } else {
+        CameraIndex::String(id)
+    }
 }
 
 /// Only macOS asks; elsewhere, the answer is yes. It remembers the answer.
@@ -212,7 +224,20 @@ fn draw_test_pattern(pixels: &mut [u8], tick: u32) {
 mod tests {
     use std::thread;
 
+    use rstest::rstest;
+
     use super::*;
+
+    #[rstest]
+    #[case::with_id("usb#1", CameraIndex::String("usb#1".to_owned()))]
+    #[case::without_id("", CameraIndex::Index(2))]
+    fn lasting_index_should_not_depend_on_the_position(
+        #[case] id: &str,
+        #[case] expected: CameraIndex,
+    ) {
+        let device = CameraInfo::new("Camera", "", id, CameraIndex::Index(2));
+        assert_eq!(lasting_index(&device), expected);
+    }
 
     #[test]
     fn wait_for_turn_should_wait_until_the_camera_is_released() {
