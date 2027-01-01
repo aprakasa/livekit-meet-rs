@@ -1,8 +1,9 @@
 //! The second screen: name and devices.
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -17,6 +18,7 @@ use meet_ui::theme;
 use crate::api::Services;
 use crate::background::{self, BackgroundTiles};
 use crate::home::{Destination, card, column, corner_menu, error_text};
+use crate::preview::Preview;
 
 /// Everything needed to enter a room.
 #[derive(Clone)]
@@ -55,6 +57,7 @@ pub struct PreJoin {
     cameras: Vec<CameraSource>,
     background: Background,
     backgrounds: BackgroundTiles,
+    preview: Entity<Preview>,
     error: Option<SharedString>,
     joining: Option<Task<()>>,
     _list_microphones: Task<()>,
@@ -88,13 +91,15 @@ impl PreJoin {
             });
         });
         let listing = services.runtime.spawn_blocking(meet_rtc::list_cameras);
-        let list_cameras = cx.spawn(async move |this, cx| {
+        let preview = cx.new(|_| Preview::new(services.runtime.clone()));
+        let list_cameras = cx.spawn_in(window, async move |this, cx| {
             let cameras = listing.await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 // Without a real camera, video starts turned off.
                 this.camera_on = matches!(cameras.first(), Some(CameraSource::Device { .. }));
                 this.camera = cameras.first().cloned();
                 this.cameras = cameras;
+                this.update_preview(window, cx);
                 cx.notify();
             });
         });
@@ -110,12 +115,20 @@ impl PreJoin {
             cameras: Vec::new(),
             background: background::load(),
             backgrounds: BackgroundTiles::new(),
+            preview,
             error: None,
             joining: None,
             _list_microphones: list_microphones,
             _list_cameras: list_cameras,
             _subscription: subscription,
         }
+    }
+
+    fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let camera = self.camera.clone().filter(|_| self.camera_on);
+        self.preview.update(cx, |preview, cx| {
+            preview.show(camera, self.background, window, cx);
+        });
     }
 
     fn needs_name(&self) -> bool {
@@ -209,8 +222,9 @@ impl PreJoin {
             .icon(camera_icon)
             .label(camera_label)
             .disabled(self.camera.is_none())
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.camera_on = !this.camera_on;
+                this.update_preview(window, cx);
                 cx.notify();
             }));
         let with_menu = |toggle: Button, menu: AnyElement| {
@@ -240,7 +254,7 @@ impl PreJoin {
             choices,
             self.microphone_id.clone(),
             cx,
-            |this, id| {
+            |this, id, _, _| {
                 this.microphone_id = id;
             },
         )
@@ -255,16 +269,25 @@ impl PreJoin {
         let button = Button::new("cameras")
             .tooltip("Cameras")
             .disabled(self.cameras.is_empty());
-        device_menu(button, choices, self.camera.clone(), cx, |this, camera| {
-            this.camera = camera;
-        })
+        device_menu(
+            button,
+            choices,
+            self.camera.clone(),
+            cx,
+            |this, camera, window, cx| {
+                this.camera = camera;
+                this.update_preview(window, cx);
+            },
+        )
     }
+
     fn background_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let choose = move |background, cx: &mut App| {
             background::remember(background);
             let _ = this.update(cx, |this, cx| {
                 this.background = background;
+                this.preview.read(cx).set_background(background);
                 cx.notify();
             });
         };
@@ -286,7 +309,7 @@ fn device_menu<T: Clone + PartialEq + 'static>(
     choices: Vec<(Option<T>, String)>,
     selected: Option<T>,
     cx: &mut Context<PreJoin>,
-    choose: fn(&mut PreJoin, Option<T>),
+    choose: fn(&mut PreJoin, Option<T>, &mut Window, &mut Context<PreJoin>),
 ) -> impl IntoElement + use<T> {
     let this = cx.weak_entity();
     button
@@ -298,9 +321,9 @@ fn device_menu<T: Clone + PartialEq + 'static>(
                 menu.item(
                     PopupMenuItem::new(name.clone())
                         .checked(selected == *device)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let _ = this.update(cx, |this, cx| {
-                                choose(this, choice.clone());
+                                choose(this, choice.clone(), window, cx);
                                 cx.notify();
                             });
                         }),
@@ -333,39 +356,47 @@ impl Render for PreJoin {
             )
             .child(div().text_size(px(22.)).truncate().child(title));
 
+        let card = card(cx)
+            .child(heading)
+            .when(self.needs_name(), |this| this.child(Input::new(&self.name)))
+            .child(self.preview.clone())
+            .child(self.devices(cx))
+            .child(self.background_picker(cx))
+            .when_some(self.error.as_ref(), |this, error| {
+                this.child(error_text(error, cx))
+            })
+            .child(
+                Button::new("join")
+                    .primary()
+                    .large()
+                    .w_full()
+                    .label("Join meeting")
+                    .loading(self.joining.is_some())
+                    .disabled(!self.can_join(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.join(cx))),
+            )
+            .child(
+                Button::new("back")
+                    .ghost()
+                    .w_full()
+                    .label("Back")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreJoinEvent::Back))),
+            );
         div()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
             .relative()
-            .child(corner_menu(cx))
             .child(
-                card(cx)
-                    .child(heading)
-                    .when(self.needs_name(), |this| this.child(Input::new(&self.name)))
-                    .child(self.devices(cx))
-                    .child(self.background_picker(cx))
-                    .when_some(self.error.as_ref(), |this, error| {
-                        this.child(error_text(error, cx))
-                    })
-                    .child(
-                        Button::new("join")
-                            .primary()
-                            .large()
-                            .w_full()
-                            .label("Join meeting")
-                            .loading(self.joining.is_some())
-                            .disabled(!self.can_join(cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.join(cx))),
-                    )
-                    .child(
-                        Button::new("back")
-                            .ghost()
-                            .w_full()
-                            .label("Back")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PreJoinEvent::Back))),
-                    ),
+                // In a low window, the card is taller than the screen.
+                div().id("pre-join").size_full().overflow_y_scroll().child(
+                    div()
+                        .min_h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .py(px(16.))
+                        .child(card),
+                ),
             )
+            .child(corner_menu(cx))
     }
 }

@@ -9,6 +9,7 @@ mod background;
 mod home;
 mod meet_app;
 mod pre_join;
+mod preview;
 mod room;
 mod server;
 mod storage;
