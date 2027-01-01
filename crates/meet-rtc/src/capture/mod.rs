@@ -23,6 +23,8 @@ use crate::background::BackgroundError;
 pub enum CaptureError {
     #[error("camera: {0}")]
     Camera(#[from] nokhwa::NokhwaError),
+    #[error("the camera does not respond")]
+    NoResponse,
     #[error("screen sharing is not available on this system")]
     ScreenUnavailable,
     #[error("the shared screen or window is gone")]
