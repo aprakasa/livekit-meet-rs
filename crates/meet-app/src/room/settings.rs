@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Context, Entity, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, Image, ImageFormat, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::DropdownMenu;
@@ -28,7 +28,7 @@ struct Settings {
     _room_changes: Subscription,
 }
 
-pub fn open(room: &Entity<RoomView>, window: &mut Window, cx: &mut gpui::App) {
+pub fn open(room: &Entity<RoomView>, window: &mut Window, cx: &mut App) {
     let settings = cx.new(|cx| Settings::new(room, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
@@ -54,7 +54,7 @@ impl Settings {
         }
     }
 
-    fn preview(room: &RoomView) -> impl IntoElement {
+    fn preview(room: &RoomView, cx: &App) -> impl IntoElement {
         let video = room
             .snapshot
             .participants
@@ -71,17 +71,17 @@ impl Settings {
             .items_center()
             .justify_center()
             .rounded(px(8.))
-            .bg(theme::background())
+            .bg(theme::background(cx))
             .children(
                 video.map(|video| div().w(px(PREVIEW_HEIGHT * 16. / 9.)).h_full().child(video)),
             )
             .when(is_off, |this| {
-                this.text_color(theme::muted_text())
+                this.text_color(theme::muted_text(cx))
                     .child("Your camera is off")
             })
     }
 
-    fn background_tiles(&self, selected: Background) -> impl IntoElement {
+    fn background_tiles(&self, selected: Background, cx: &App) -> impl IntoElement {
         let tiles = self.backgrounds.iter().map(|(background, picture)| {
             let background = *background;
             let is_selected = background == selected;
@@ -98,11 +98,11 @@ impl Settings {
                 .rounded(px(8.))
                 .border_2()
                 .border_color(if is_selected {
-                    theme::accent()
+                    theme::accent(cx)
                 } else {
-                    theme::border()
+                    theme::border(cx)
                 })
-                .bg(theme::surface())
+                .bg(theme::surface(cx))
                 .cursor_pointer()
                 .children(picture.clone().map(|picture| {
                     img(picture)
@@ -117,6 +117,7 @@ impl Settings {
                         .py(px(2.))
                         .rounded(px(4.))
                         .bg(gpui::black().opacity(0.6))
+                        .text_color(gpui::white())
                         .text_size(px(12.))
                         .child(background.name()),
                 )
@@ -213,14 +214,15 @@ impl Render for Settings {
         let room = room.read(cx);
         content
             .child(heading("Camera"))
-            .child(Self::preview(room))
+            .child(Self::preview(room, cx))
             .child(self.camera(room))
-            .child(note("Background effects"))
-            .child(self.background_tiles(room.snapshot.local.background))
+            .child(note("Background effects", cx))
+            .child(self.background_tiles(room.snapshot.local.background, cx))
             .child(heading("Microphone"))
             .child(self.microphone(room))
             .child(note(
                 "Noise suppression and echo cancellation are always on.",
+                cx,
             ))
             .child(heading("Speaker & headphones"))
             .child(self.speaker(room))
@@ -235,11 +237,11 @@ fn heading(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-fn note(text: &'static str) -> impl IntoElement {
+fn note(text: &'static str, cx: &App) -> impl IntoElement {
     div()
         .flex_none()
         .text_size(px(13.))
-        .text_color(theme::muted_text())
+        .text_color(theme::muted_text(cx))
         .child(text)
 }
 

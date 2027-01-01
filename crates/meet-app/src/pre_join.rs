@@ -243,7 +243,7 @@ impl Render for PreJoin {
             .child(
                 div()
                     .text_size(px(14.))
-                    .text_color(theme::muted_text())
+                    .text_color(theme::muted_text(cx))
                     .child(if encrypted {
                         "Joining an end-to-end encrypted meeting"
                     } else {
@@ -258,13 +258,13 @@ impl Render for PreJoin {
             .items_center()
             .justify_center()
             .child(
-                card()
+                card(cx)
                     .child(heading)
                     .when(self.needs_name(), |this| this.child(Input::new(&self.name)))
                     .child(self.devices(cx))
                     .child(self.camera_picker(cx))
                     .when_some(self.error.as_ref(), |this, error| {
-                        this.child(error_text(error))
+                        this.child(error_text(error, cx))
                     })
                     .child(
                         Button::new("join")

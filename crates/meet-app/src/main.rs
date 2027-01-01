@@ -13,7 +13,7 @@ use anyhow::Result;
 use gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, ThemeMode};
 
 use meet_ui::theme;
 
@@ -30,7 +30,7 @@ fn main() -> Result<()> {
         .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            theme::apply(cx);
+            theme::apply(ThemeMode::Dark, cx);
             room::bind_keys(cx);
             #[cfg(target_os = "macos")]
             app_menu::init(cx);

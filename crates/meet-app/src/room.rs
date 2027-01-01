@@ -5,7 +5,7 @@ mod settings;
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, actions, div,
     prelude::FluentBuilder, px,
@@ -337,12 +337,12 @@ impl RoomView {
                 )
             })
             .when(self.is_encrypted, |this| {
-                this.child(pill("Encrypted", theme::border()))
+                this.child(pill("Encrypted", theme::border(cx)))
             })
             .when(self.snapshot.is_recording, |this| {
-                this.child(pill("Recording", theme::danger()))
+                this.child(pill("Recording", theme::danger(cx)).text_color(gpui::white()))
             })
-            .children(status.map(|status| pill(status, theme::border())))
+            .children(status.map(|status| pill(status, theme::border(cx))))
     }
 
     fn stage(&self, window: &Window) -> AnyElement {
@@ -424,7 +424,7 @@ impl RoomView {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(theme::muted_text())
+                        .text_color(theme::muted_text(cx))
                         .child(if entry.is_local {
                             "You".to_owned()
                         } else {
@@ -440,7 +440,7 @@ impl RoomView {
             .flex()
             .flex_col()
             .border_l_1()
-            .border_color(theme::border())
+            .border_color(theme::border(cx))
             .child(
                 div()
                     .id("messages")
@@ -672,7 +672,7 @@ fn camera_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> Popup
     })
 }
 
-fn pill(label: &'static str, color: gpui::Hsla) -> impl IntoElement {
+fn pill(label: &'static str, color: gpui::Hsla) -> Div {
     div()
         .px(px(8.))
         .py(px(2.))

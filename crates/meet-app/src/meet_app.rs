@@ -93,11 +93,11 @@ impl MeetApp {
     }
 }
 impl Render for MeetApp {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(theme::background())
-            .text_color(theme::text())
+            .bg(theme::background(cx))
+            .text_color(theme::text(cx))
             .child(self.screen.view.clone())
     }
 }

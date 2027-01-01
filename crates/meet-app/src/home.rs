@@ -1,7 +1,7 @@
 //! The first screen: start or join a meeting.
 
 use gpui::{
-    AppContext, Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    App, AppContext, Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::Sizable;
@@ -162,7 +162,7 @@ impl Home {
                         cx.notify();
                     })),
             )
-            .child(div().h(px(1.)).w_full().bg(theme::border()))
+            .child(div().h(px(1.)).w_full().bg(theme::border(cx)))
             .child(
                 div()
                     .flex()
@@ -181,7 +181,7 @@ impl Home {
             .child(
                 div()
                     .text_size(px(14.))
-                    .text_color(theme::muted_text())
+                    .text_color(theme::muted_text(cx))
                     .child("Connect to any LiveKit Cloud project or self-hosted server."),
             )
             .child(Input::new(&self.server_url))
@@ -203,20 +203,20 @@ pub fn column() -> Div {
 }
 
 /// The panel in the middle of the window that the first screens share.
-pub fn card() -> Div {
+pub fn card(cx: &App) -> Div {
     column()
         .w(px(440.))
         .p(px(24.))
         .rounded(px(10.))
         .border_1()
-        .border_color(theme::border())
-        .bg(theme::surface())
+        .border_color(theme::border(cx))
+        .bg(theme::surface(cx))
 }
 
-pub fn error_text(error: &SharedString) -> Div {
+pub fn error_text(error: &SharedString, cx: &App) -> Div {
     div()
         .text_size(px(14.))
-        .text_color(theme::danger())
+        .text_color(theme::danger(cx))
         .child(error.clone())
 }
 
@@ -244,14 +244,14 @@ impl Render for Home {
                     .gap(px(10.))
                     .text_size(px(34.))
                     .child("LiveKit")
-                    .child(div().text_color(theme::brand()).child("Meet")),
+                    .child(div().text_color(theme::brand(cx)).child("Meet")),
             )
             .child(
-                card()
+                card(cx)
                     .child(tabs)
                     .child(content)
                     .when_some(self.error.as_ref(), |this, error| {
-                        this.child(error_text(error))
+                        this.child(error_text(error, cx))
                     }),
             )
     }

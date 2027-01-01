@@ -60,7 +60,7 @@ impl ParticipantTile {
 }
 
 impl RenderOnce for ParticipantTile {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let has_video = self.video.is_some();
         let badge = div()
             .absolute()
@@ -73,7 +73,8 @@ impl RenderOnce for ParticipantTile {
             .items_center()
             .gap(px(6.))
             .rounded(px(4.))
-            .bg(gpui::black().opacity(0.55))
+            .bg(gpui::black().opacity(0.7))
+            .text_color(gpui::white())
             .text_size(px(13.))
             .when(self.kind == TileKind::Screen, |this| {
                 this.child(Icon::new(IconName::ScreenShare).small())
@@ -82,7 +83,7 @@ impl RenderOnce for ParticipantTile {
                 this.child(
                     Icon::new(IconName::MicOff)
                         .small()
-                        .text_color(theme::danger()),
+                        .text_color(theme::danger_on_video()),
                 )
             })
             .child(div().truncate().child(self.name));
@@ -92,8 +93,8 @@ impl RenderOnce for ParticipantTile {
             .size_full()
             .overflow_hidden()
             .rounded(px(8.))
-            .bg(theme::surface())
-            .text_color(theme::text())
+            .bg(theme::surface(cx))
+            .text_color(theme::text(cx))
             .children(self.video)
             .when(!has_video, |this| {
                 this.flex().items_center().justify_center().child(
@@ -103,7 +104,7 @@ impl RenderOnce for ParticipantTile {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(theme::border())
+                        .bg(theme::border(cx))
                         .text_size(px(26.))
                         .child(self.initials),
                 )
@@ -111,8 +112,8 @@ impl RenderOnce for ParticipantTile {
             .child(badge)
             .when(self.quality != Quality::Good, |this| {
                 let color = match self.quality {
-                    Quality::Lost => theme::danger(),
-                    _ => gpui::yellow(),
+                    Quality::Lost => theme::danger(cx),
+                    _ => theme::warning(cx),
                 };
                 this.child(
                     div()
@@ -132,7 +133,7 @@ impl RenderOnce for ParticipantTile {
                         .left_0()
                         .rounded(px(8.))
                         .border_2()
-                        .border_color(theme::accent()),
+                        .border_color(theme::accent(cx)),
                 )
             })
     }
