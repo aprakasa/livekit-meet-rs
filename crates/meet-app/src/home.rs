@@ -12,6 +12,8 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use meet_core::MeetingLink;
 use meet_ui::theme;
 
+use crate::appearance;
+
 /// Where the user wants to go.
 #[derive(Clone)]
 pub enum Destination {
@@ -213,6 +215,15 @@ pub fn card(cx: &App) -> Div {
         .bg(theme::surface(cx))
 }
 
+/// The appearance menu, out of the card's way.
+pub fn corner_menu(cx: &App) -> Div {
+    div()
+        .absolute()
+        .top(px(12.))
+        .right(px(12.))
+        .child(appearance::menu(cx))
+}
+
 pub fn error_text(error: &SharedString, cx: &App) -> Div {
     div()
         .text_size(px(14.))
@@ -238,6 +249,8 @@ impl Render for Home {
             .items_center()
             .justify_center()
             .gap(px(24.))
+            .relative()
+            .child(corner_menu(cx))
             .child(
                 div()
                     .flex()

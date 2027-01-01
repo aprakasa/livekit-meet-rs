@@ -25,6 +25,7 @@ use meet_rtc::{
 use meet_ui::{ParticipantTile, TileKind, VideoFit, VideoView, grid, theme};
 
 use crate::api::Services;
+use crate::appearance;
 use crate::pre_join::Ticket;
 
 const CHAT_WIDTH: f32 = 320.;
@@ -343,6 +344,8 @@ impl RoomView {
                 this.child(pill("Recording", theme::danger(cx)).text_color(gpui::white()))
             })
             .children(status.map(|status| pill(status, theme::border(cx))))
+            .child(div().flex_1())
+            .child(appearance::menu(cx))
     }
 
     fn stage(&self, window: &Window) -> AnyElement {

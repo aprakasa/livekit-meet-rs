@@ -4,6 +4,7 @@
 mod api;
 #[cfg(target_os = "macos")]
 mod app_menu;
+mod appearance;
 mod home;
 mod meet_app;
 mod pre_join;
@@ -13,9 +14,7 @@ use anyhow::Result;
 use gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
-use gpui_component::{Root, ThemeMode};
-
-use meet_ui::theme;
+use gpui_component::Root;
 
 use crate::meet_app::MeetApp;
 
@@ -30,7 +29,6 @@ fn main() -> Result<()> {
         .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            theme::apply(ThemeMode::Dark, cx);
             room::bind_keys(cx);
             #[cfg(target_os = "macos")]
             app_menu::init(cx);
@@ -55,6 +53,7 @@ fn main() -> Result<()> {
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {
+                appearance::init(window, cx);
                 let app = cx.new(|cx| MeetApp::new(services, window, cx));
                 cx.new(|cx| Root::new(app, window, cx))
             })

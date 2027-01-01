@@ -15,7 +15,7 @@ use meet_rtc::CameraSource;
 use meet_ui::theme;
 
 use crate::api::Services;
-use crate::home::{Destination, card, column, error_text};
+use crate::home::{Destination, card, column, corner_menu, error_text};
 
 /// Everything needed to enter a room.
 #[derive(Clone)]
@@ -257,6 +257,8 @@ impl Render for PreJoin {
             .flex()
             .items_center()
             .justify_center()
+            .relative()
+            .child(corner_menu(cx))
             .child(
                 card(cx)
                     .child(heading)
