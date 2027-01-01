@@ -1,6 +1,6 @@
 //! The task that owns the room.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -11,6 +11,7 @@ use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::options::VideoEncoding;
 use livekit::participant::ParticipantKind;
 use livekit::prelude::*;
+use livekit::webrtc::native::frame_cryptor::EncryptionState;
 use livekit::{SendTextOptions, StreamError, StreamReader, TextStreamReader};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -20,14 +21,19 @@ use crate::capture::camera::{self, CameraSource};
 use crate::capture::screen::{self, ScreenSource};
 use crate::capture::{Capture, CaptureError};
 use crate::model::{
-    AudioDevice, AudioDevices, ChatEntry, LocalMedia, MeetingEvent, ParticipantView, Quality,
-    Snapshot, Status,
+    AudioDevice, AudioDevices, ChatEntry, Encryption, LocalMedia, MeetingEvent, ParticipantView,
+    Quality, Snapshot, Status,
 };
 use crate::video::VideoFeed;
 
 /// The topic LiveKit's web components use for chat.
 const CHAT_TOPIC: &str = "lk.chat";
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(500);
+/// Where the SDK keeps the key made from the passphrase.
+const KEY_INDEX: i32 = 0;
+/// How many frames of a participant may fail to decrypt, as in the web app.
+const DECRYPTION_FAILURE_TOLERANCE: i32 = 10;
+const DECRYPTION_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How to join a meeting.
 pub struct JoinRequest {
@@ -138,6 +144,7 @@ async fn run(
         starting_screen: None,
         failures,
         feeds: HashMap::new(),
+        undecryptable: HashSet::new(),
         last_snapshot: None,
     };
     actor.emit(MeetingEvent::Status(Status::Connected));
@@ -169,7 +176,11 @@ fn room_options(passphrase: Option<&str>) -> RoomOptions {
     options.encryption = passphrase.map(|passphrase| E2eeOptions {
         encryption_type: EncryptionType::Gcm,
         key_provider: KeyProvider::with_shared_key(
-            KeyProviderOptions::default(),
+            KeyProviderOptions {
+                // By default, the SDK keeps failures to itself.
+                failure_tolerance: DECRYPTION_FAILURE_TOLERANCE,
+                ..KeyProviderOptions::default()
+            },
             passphrase.as_bytes().to_vec(),
         ),
     });
@@ -213,6 +224,8 @@ struct Actor {
     starting_screen: Option<StartingCapture>,
     failures: UnboundedSender<(TrackSource, CaptureError)>,
     feeds: HashMap<TrackSid, Feed>,
+    /// Who sends encrypted media that the passphrase does not fit.
+    undecryptable: HashSet<ParticipantIdentity>,
     last_snapshot: Option<Snapshot>,
 }
 
@@ -225,6 +238,7 @@ impl Actor {
         mut failures: UnboundedReceiver<(TrackSource, CaptureError)>,
     ) -> Option<String> {
         let mut housekeeping = tokio::time::interval(HOUSEKEEPING_INTERVAL);
+        let mut decryption_retry = tokio::time::interval(DECRYPTION_RETRY_INTERVAL);
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -244,6 +258,12 @@ impl Actor {
                 }
                 Some((source, error)) = failures.recv() => {                    self.warn(error);
                     self.stop_video(source).await;
+                }
+                _ = decryption_retry.tick() => {
+                    for identity in &self.undecryptable {
+                        self.retry_decryption(identity);
+                    }
+                    continue;
                 }
                 _ = housekeeping.tick() => {
                     self.request_resolutions();
@@ -526,6 +546,14 @@ impl Actor {
                     self.receive_chat(reader, &participant_identity);
                 }
             }
+            RoomEvent::E2eeStateChanged {
+                participant: Participant::Remote(participant),
+                state,
+            } => self.on_encryption_state(participant.identity(), state),
+            // They may come back with another passphrase.
+            RoomEvent::ParticipantDisconnected(participant) => {
+                self.undecryptable.remove(&participant.identity());
+            }
             RoomEvent::TrackSubscriptionFailed {
                 error, track_sid, ..
             } => log::warn!("could not subscribe to {track_sid}: {error}"),
@@ -533,6 +561,30 @@ impl Actor {
             RoomEvent::Reconnected => self.emit(MeetingEvent::Status(Status::Connected)),
             // Everything else only matters for the snapshot, taken after each event.
             _ => {}
+        }
+    }
+
+    fn on_encryption_state(&mut self, identity: ParticipantIdentity, state: EncryptionState) {
+        match state {
+            EncryptionState::DecryptionFailed | EncryptionState::MissingKey => {
+                log::warn!("cannot decrypt the media of a participant: {state:?}");
+                self.retry_decryption(&identity);
+                self.undecryptable.insert(identity);
+            }
+            EncryptionState::Ok => {
+                self.undecryptable.remove(&identity);
+            }
+            _ => {}
+        }
+    }
+
+    /// Sets the participant's key again. WebRTC gives up on a key after too many
+    /// failures, counted over the whole meeting, even if it fits most of the time.
+    fn retry_decryption(&self, identity: &ParticipantIdentity) {
+        if let Some(keys) = self.room.e2ee_manager().key_provider()
+            && let Some(key) = keys.get_shared_key(KEY_INDEX)
+        {
+            keys.set_key(identity, KEY_INDEX, key);
         }
     }
 
@@ -634,6 +686,10 @@ impl Actor {
                 ConnectionQuality::Poor => Quality::Poor,
                 ConnectionQuality::Lost => Quality::Lost,
             },
+            encryption: encryption_of(
+                publications.values().map(TrackPublication::encryption_type),
+                self.undecryptable.contains(&participant.identity()),
+            ),
             camera: feed(TrackSource::Camera),
             screen: feed(TrackSource::Screenshare),
         }
@@ -646,6 +702,24 @@ impl Actor {
 
     fn emit(&self, event: MeetingEvent) {
         let _ = self.events.send(event);
+    }
+}
+
+/// Judges a participant by what they publish, even while it is muted. What is not
+/// encrypted weighs more than what does not fit the passphrase.
+fn encryption_of(
+    published: impl IntoIterator<Item = EncryptionType>,
+    is_undecryptable: bool,
+) -> Encryption {
+    let mut published = published.into_iter().peekable();
+    if published.peek().is_none() {
+        Encryption::Unknown
+    } else if published.any(|encryption| encryption == EncryptionType::None) {
+        Encryption::Unencrypted
+    } else if is_undecryptable {
+        Encryption::Undecryptable
+    } else {
+        Encryption::Encrypted
     }
 }
 
@@ -708,6 +782,30 @@ mod tests {
     )]
     fn describe_should_explain(#[case] reason: DisconnectReason, #[case] expected: &str) {
         assert_eq!(describe(reason).as_deref(), Some(expected));
+    }
+
+    #[rstest]
+    #[case::nothing(&[], false, Encryption::Unknown)]
+    #[case::nothing_any_more(&[], true, Encryption::Unknown)]
+    #[case::encrypted(&[EncryptionType::Gcm; 2], false, Encryption::Encrypted)]
+    #[case::other_key(&[EncryptionType::Gcm], true, Encryption::Undecryptable)]
+    #[case::partly(
+        &[EncryptionType::Gcm, EncryptionType::None],
+        false,
+        Encryption::Unencrypted
+    )]
+    #[case::worst_first(
+        &[EncryptionType::Gcm, EncryptionType::None],
+        true,
+        Encryption::Unencrypted
+    )]
+    fn encryption_of_should_tell(
+        #[case] published: &[EncryptionType],
+        #[case] is_undecryptable: bool,
+        #[case] expected: Encryption,
+    ) {
+        let published = published.iter().copied();
+        assert_eq!(encryption_of(published, is_undecryptable), expected);
     }
 
     #[test]

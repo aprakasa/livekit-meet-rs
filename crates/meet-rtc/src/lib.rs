@@ -17,7 +17,7 @@ pub use background::Background;
 pub use capture::camera::{CameraSource, list_cameras};
 pub use capture::screen::{ScreenKind, ScreenSource, list_screens};
 pub use model::{
-    AudioDevice, AudioDevices, ChatEntry, LocalMedia, MeetingEvent, ParticipantView, Quality,
-    Snapshot, Status,
+    AudioDevice, AudioDevices, ChatEntry, Encryption, LocalMedia, MeetingEvent, ParticipantView,
+    Quality, Snapshot, Status,
 };
 pub use video::{BgraFrame, VideoFeed};

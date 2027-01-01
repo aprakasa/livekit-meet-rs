@@ -28,6 +28,22 @@ pub enum Quality {
     Lost,
 }
 
+/// Whether what a participant sends is end-to-end encrypted, as far as the
+/// server tells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Encryption {
+    /// They publish nothing that could tell.
+    #[default]
+    Unknown,
+    /// Everything they publish is encrypted.
+    Encrypted,
+    /// They publish something that is not encrypted.
+    Unencrypted,
+    /// What they publish is encrypted but cannot be decrypted here, most likely
+    /// because their passphrase is another one.
+    Undecryptable,
+}
+
 /// One person in the meeting.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticipantView {
@@ -43,6 +59,8 @@ pub struct ParticipantView {
     pub is_muted: bool,
     /// The quality of their connection.
     pub quality: Quality,
+    /// Whether others could listen in on them.
+    pub encryption: Encryption,
     /// Their camera, while it is on.
     pub camera: Option<VideoFeed>,
     /// Their screen, while they share it.

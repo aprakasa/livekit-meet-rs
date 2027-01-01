@@ -8,18 +8,38 @@
 
 use std::time::Duration;
 
+use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
+use livekit::e2ee::{E2eeOptions, EncryptionType};
+use livekit::options::TrackPublishOptions;
+use livekit::prelude::*;
+use livekit::webrtc::prelude::*;
+use livekit::webrtc::video_source::native::NativeVideoSource;
+use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use livekit_api::access_token::{AccessToken, VideoGrants};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
 use meet_rtc::{
-    Background, BgraFrame, CameraSource, Command, JoinRequest, Meeting, MeetingEvent, Snapshot,
-    VideoFeed,
+    Background, BgraFrame, CameraSource, Command, Encryption, JoinRequest, Meeting, MeetingEvent,
+    Snapshot, VideoFeed,
 };
 
 const URL: &str = "ws://127.0.0.1:7880";
 const PATIENCE: Duration = Duration::from_secs(20);
+
+fn token(room: &str, name: &str) -> String {
+    AccessToken::with_api_key("devkey", "secret")
+        .with_identity(name)
+        .with_name(name)
+        .with_grants(VideoGrants {
+            room: room.to_owned(),
+            room_join: true,
+            ..Default::default()
+        })
+        .to_jwt()
+        .unwrap()
+}
 
 struct Guest {
     meeting: Meeting,
@@ -41,19 +61,9 @@ impl Guest {
     ) -> Self {
         // Shown with `RUST_LOG=debug`; only the first of the tests gets to set it up.
         let _ = env_logger::builder().is_test(true).try_init();
-        let token = AccessToken::with_api_key("devkey", "secret")
-            .with_identity(name)
-            .with_name(name)
-            .with_grants(VideoGrants {
-                room: room.to_owned(),
-                room_join: true,
-                ..Default::default()
-            })
-            .to_jwt()
-            .unwrap();
         let request = JoinRequest {
             server_url: URL.to_owned(),
-            token,
+            token: token(room, name),
             passphrase: passphrase.map(ToOwned::to_owned),
             microphone: false,
             camera,
@@ -110,6 +120,15 @@ impl Guest {
                 .clone()
         })
         .await
+    }
+
+    /// Waits until the only other participant's encryption is in this state.
+    async fn see_others_encryption(&mut self, expected: Encryption) {
+        self.snapshot(|snapshot| {
+            let other = snapshot.participants.iter().find(|p| !p.is_local)?;
+            (other.encryption == expected).then_some(())
+        })
+        .await;
     }
 
     fn turn_camera_on(&self) {
@@ -181,6 +200,89 @@ async fn encrypted_camera_should_be_hidden_without_the_passphrase() {
         while !shows_test_pattern(&next_frame(&feed).await) {}
     });
     assert!(seen.await.is_err(), "Eve can see the picture");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn encryption_should_be_unknown_until_something_is_published() {
+    let mut ayu = Guest::join("test-encryption-unknown", "Ayu", Some("rahasia")).await;
+    let budi = Guest::join("test-encryption-unknown", "Budi", Some("rahasia")).await;
+    ayu.see_others_encryption(Encryption::Unknown).await;
+    budi.turn_camera_on();
+    ayu.see_others_encryption(Encryption::Encrypted).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn encrypted_meeting_should_point_out_a_guest_without_a_passphrase() {
+    let mut ayu = Guest::join("test-unencrypted", "Ayu", Some("rahasia")).await;
+    let eve = Guest::join("test-unencrypted", "Eve", None).await;
+    eve.turn_camera_on();
+    ayu.see_others_encryption(Encryption::Unencrypted).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn encrypted_meeting_should_point_out_another_passphrase_until_it_fits() {
+    let mut ayu = Guest::join("test-passphrase", "Ayu", Some("rahasia")).await;
+    let eve = Guest::join("test-passphrase", "Eve", Some("salah")).await;
+    eve.turn_camera_on();
+    ayu.see_others_encryption(Encryption::Undecryptable).await;
+    drop(eve);
+    ayu.snapshot(|snapshot| (snapshot.participants.len() == 1).then_some(()))
+        .await;
+
+    let eve = Guest::join("test-passphrase", "Eve", Some("rahasia")).await;
+    eve.turn_camera_on();
+    see_test_pattern(&ayu.others_camera().await).await;
+    ayu.see_others_encryption(Encryption::Encrypted).await;
+}
+
+/// Uses the SDK itself, as the app cannot change its passphrase in a meeting.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn encrypted_camera_should_return_after_a_spell_of_failures() {
+    let mut ayu = Guest::join("test-recovery", "Ayu", Some("rahasia")).await;
+    let keys = KeyProvider::with_shared_key(KeyProviderOptions::default(), b"rahasia".to_vec());
+    let mut options = RoomOptions::default();
+    options.encryption = Some(E2eeOptions {
+        encryption_type: EncryptionType::Gcm,
+        key_provider: keys.clone(),
+    });
+    let token = token("test-recovery", "Budi");
+    let (budi, _events) = Room::connect(URL, &token, options).await.unwrap();
+    let (width, height) = (320, 180);
+    let source = NativeVideoSource::new(VideoResolution { width, height }, false);
+    let track =
+        LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source.clone()));
+    let camera = TrackPublishOptions {
+        source: TrackSource::Camera,
+        ..Default::default()
+    };
+    budi.local_participant()
+        .publish_track(LocalTrack::Video(track), camera)
+        .await
+        .unwrap();
+    let _filming = tokio::spawn(async move {
+        loop {
+            let picture = I420Buffer::new(width, height);
+            source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, picture));
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    });
+    ayu.see_others_encryption(Encryption::Encrypted).await;
+    let feed = ayu.others_camera().await;
+    next_frame(&feed).await;
+
+    keys.set_shared_key(b"salah".to_vec(), 0);
+    ayu.see_others_encryption(Encryption::Undecryptable).await;
+    keys.set_shared_key(b"rahasia".to_vec(), 0);
+    ayu.see_others_encryption(Encryption::Encrypted).await;
+    // One may be left from before.
+    let _ = feed.take_frame();
+    timeout(PATIENCE, next_frame(&feed))
+        .await
+        .expect("the camera returns");
 }
 
 #[tokio::test(flavor = "multi_thread")]
