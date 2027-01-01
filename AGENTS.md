@@ -12,6 +12,19 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+CI also checks licences and known vulnerabilities with `cargo deny check`, and runs the meetings in
+`crates/meet-rtc/tests/meeting.rs` against a real server.
+
+## Releases
+
+1. Set `version` in the root `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit both.
+2. Tag that commit `v<version>` and push the tag. `release.yml` runs all checks, builds the packages
+   for six platforms and drafts a release.
+3. Try the packages, then publish the draft on GitHub.
+
+`scripts/package.sh` builds the packages of one platform. A new dependency may need its licence in
+`deny.toml`, or its text in `packaging/licenses`.
+
 ## Architecture
 
 - `meet-core`: links, room ids, wire types. No UI and no LiveKit dependency.
