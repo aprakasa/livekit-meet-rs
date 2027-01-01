@@ -35,8 +35,23 @@ pub struct ScreenSource {
 }
 
 /// Screens first, then windows. Blocks while the system enumerates them.
+///
+/// Wayland does not tell apps what there is. The list then has one entry of
+/// each kind, and the system asks which one to share when it starts.
 #[must_use]
 pub fn list_screens() -> Vec<ScreenSource> {
+    if is_chosen_by_system() {
+        return [
+            (ScreenKind::Screen, "Choose a screen…"),
+            (ScreenKind::Window, "Choose a window…"),
+        ]
+        .map(|(kind, title)| ScreenSource {
+            kind,
+            id: 0,
+            title: title.to_owned(),
+        })
+        .into();
+    }
     [ScreenKind::Screen, ScreenKind::Window]
         .into_iter()
         .flat_map(|kind| {
@@ -56,6 +71,13 @@ pub fn list_screens() -> Vec<ScreenSource> {
         })
         .filter(|source| !source.title.is_empty())
         .collect()
+}
+
+/// Whether WebRTC captures through the desktop portal, decided as it does.
+fn is_chosen_by_system() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("XDG_SESSION_TYPE").is_some_and(|session| session == "wayland")
 }
 
 pub(crate) async fn start(
@@ -80,7 +102,8 @@ fn run(source: &ScreenSource, ready: Ready) -> Result<(), CaptureError> {
     let selected = capturer
         .get_source_list()
         .into_iter()
-        .find(|candidate| candidate.id() == source.id)
+        // The portal's only entry is a placeholder with a new id every time.
+        .find(|candidate| is_chosen_by_system() || candidate.id() == source.id)
         .ok_or(CaptureError::SourceGone)?;
 
     let stop = ready.stop.clone();
