@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures::FutureExt;
@@ -13,6 +14,7 @@ use livekit::participant::ParticipantKind;
 use livekit::prelude::*;
 use livekit::webrtc::native::frame_cryptor::EncryptionState;
 use livekit::{SendTextOptions, StreamError, StreamReader, TextStreamReader};
+use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -47,6 +49,8 @@ pub struct JoinRequest {
     pub microphone: bool,
     /// The camera to start with, if any.
     pub camera: Option<CameraSource>,
+    /// What the camera shows behind the user from its first frame on.
+    pub background: Background,
 }
 
 /// What the user wants to happen.
@@ -100,7 +104,7 @@ impl Meeting {
 }
 
 async fn run(
-    request: JoinRequest,
+    mut request: JoinRequest,
     mut commands: UnboundedReceiver<Command>,
     events: UnboundedSender<MeetingEvent>,
 ) {
@@ -118,6 +122,8 @@ async fn run(
                     let _ = events.send(MeetingEvent::Ended { error: None });
                     return;
                 }
+                // The camera must not start with an outdated choice.
+                Some(Command::SetBackground(background)) => request.background = background,
                 Some(command) => pending.push(command),
             },
         }
@@ -139,7 +145,7 @@ async fn run(
         audio: None,
         microphone: None,
         camera: None,
-        background: SharedBackground::default(),
+        background: Arc::new(Mutex::new(request.background)),
         screen: None,
         starting_screen: None,
         failures,

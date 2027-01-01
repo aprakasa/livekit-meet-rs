@@ -19,8 +19,8 @@ use gpui_kit_assets::IconName;
 
 use meet_core::MeetingLink;
 use meet_rtc::{
-    AudioDevice, AudioDevices, CameraSource, ChatEntry, Command, Encryption, JoinRequest, Meeting,
-    MeetingEvent, ParticipantView, ScreenSource, Snapshot, Status, VideoFeed,
+    AudioDevice, AudioDevices, Background, CameraSource, ChatEntry, Command, Encryption,
+    JoinRequest, Meeting, MeetingEvent, ParticipantView, ScreenSource, Snapshot, Status, VideoFeed,
 };
 use meet_ui::{ParticipantTile, TileKind, VideoFit, VideoView, grid, theme};
 
@@ -103,6 +103,7 @@ impl RoomView {
                 passphrase: ticket.passphrase,
                 microphone: ticket.microphone,
                 camera: ticket.camera.clone().filter(|_| ticket.camera_on),
+                background: Background::None,
             },
         );
         let events = cx.spawn_in(window, async move |this, cx| {

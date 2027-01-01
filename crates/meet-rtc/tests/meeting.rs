@@ -49,7 +49,7 @@ struct Guest {
 
 impl Guest {
     async fn join(room: &str, name: &str, passphrase: Option<&str>) -> Self {
-        Self::join_with(room, name, passphrase, None).await
+        Self::join_with(room, name, passphrase, None, Background::None).await
     }
 
     /// Joins and waits until in the room.
@@ -58,6 +58,7 @@ impl Guest {
         name: &str,
         passphrase: Option<&str>,
         camera: Option<CameraSource>,
+        background: Background,
     ) -> Self {
         // Shown with `RUST_LOG=debug`; only the first of the tests gets to set it up.
         let _ = env_logger::builder().is_test(true).try_init();
@@ -67,6 +68,7 @@ impl Guest {
             passphrase: passphrase.map(ToOwned::to_owned),
             microphone: false,
             camera,
+            background,
         };
         let (meeting, events) = Meeting::join(&Handle::current(), request);
         let mut guest = Self {
@@ -162,6 +164,14 @@ fn shows_test_pattern(frame: &BgraFrame) -> bool {
     pixel[..3].iter().all(|channel| channel.abs_diff(191) < 30)
 }
 
+/// Whether the frame shows the road of this background, which is far darker than
+/// the test pattern.
+fn shows_nature(frame: &BgraFrame) -> bool {
+    let row = (frame.height as usize - 8) * frame.width as usize;
+    let pixel = &frame.data.as_chunks::<4>().0[row + frame.width as usize / 2];
+    pixel[..3].iter().all(|channel| *channel < 80)
+}
+
 /// Receives the pattern, allowing for a sweeping line and a blurry start.
 async fn see_test_pattern(feed: &VideoFeed) {
     timeout(PATIENCE, async {
@@ -185,9 +195,24 @@ async fn camera_should_be_visible_to_others() {
 async fn camera_should_be_visible_when_on_from_the_start() {
     let mut budi = Guest::join("test-camera-start", "Budi", None).await;
     let camera = Some(CameraSource::TestPattern);
-    let _ayu = Guest::join_with("test-camera-start", "Ayu", None, camera).await;
+    let _ayu = Guest::join_with("test-camera-start", "Ayu", None, camera, Background::None).await;
     see_test_pattern(&budi.others_camera().await).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn background_should_hide_the_room_from_the_first_frame_on() {
+    let mut budi = Guest::join("test-background-start", "Budi", None).await;
+    let camera = Some(CameraSource::TestPattern);
+    let nature = Background::Nature;
+    let _ayu = Guest::join_with("test-background-start", "Ayu", None, camera, nature).await;
+    let feed = budi.others_camera().await;
+    for number in 0..40 {
+        let frame = timeout(PATIENCE, next_frame(&feed)).await.expect("in time");
+        assert!(shows_nature(&frame), "frame {number} shows the room");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a LiveKit dev server"]
 async fn encrypted_camera_should_be_visible_with_the_passphrase() {
@@ -316,17 +341,9 @@ async fn background_should_change_while_the_camera_is_on() {
     ayu.turn_camera_on();
     let feed = budi.others_camera().await;
     see_test_pattern(&feed).await;
-    // The road in this picture is far darker than the test pattern's first bar.
     ayu.meeting.send(Command::SetBackground(Background::Nature));
     timeout(PATIENCE, async {
-        loop {
-            let frame = next_frame(&feed).await;
-            let row = (frame.height as usize - 8) * frame.width as usize;
-            let pixel = frame.data.as_chunks::<4>().0[row + frame.width as usize / 2];
-            if pixel[..3].iter().all(|channel| *channel < 80) {
-                break;
-            }
-        }
+        while !shows_nature(&next_frame(&feed).await) {}
     })
     .await
     .expect("the background changes");
@@ -397,6 +414,7 @@ async fn join_should_report_an_invalid_token() {
         passphrase: None,
         microphone: false,
         camera: None,
+        background: Background::None,
     };
     let (_meeting, mut events) = Meeting::join(&Handle::current(), request);
     let error = timeout(PATIENCE, async {
