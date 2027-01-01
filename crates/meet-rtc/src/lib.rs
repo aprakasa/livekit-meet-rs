@@ -15,7 +15,7 @@ mod preview;
 mod video;
 
 pub use actor::{Command, JoinRequest, Meeting};
-pub use audio::list_microphones;
+pub use audio::Microphones;
 pub use background::Background;
 pub use capture::camera::{CameraSource, list_cameras};
 pub use capture::screen::{ScreenKind, ScreenSource, list_screens};

@@ -14,7 +14,7 @@ use gpui_component::{Disableable, Sizable};
 use gpui_kit_assets::IconName;
 
 use meet_core::MeetingLink;
-use meet_rtc::{AudioDevice, Background, CameraSource};
+use meet_rtc::{AudioDevice, Background, CameraSource, Microphones};
 use meet_ui::theme;
 
 use crate::api::Services;
@@ -23,8 +23,8 @@ use crate::cameras;
 use crate::home::{Destination, card, column, corner_menu, error_text};
 use crate::preview::Preview;
 
-/// How often to look for cameras that were plugged in or out.
-const CAMERA_INTERVAL: Duration = Duration::from_secs(2);
+/// How often to look for devices that were plugged in or out.
+const DEVICE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Everything needed to enter a room.
 #[derive(Clone)]
@@ -88,13 +88,25 @@ impl PreJoin {
             _ => {}
         });
 
-        let listing = services.runtime.spawn_blocking(meet_rtc::list_microphones);
+        let runtime = services.runtime.clone();
         let list_microphones = cx.spawn(async move |this, cx| {
-            let microphones = listing.await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.microphones = microphones;
-                cx.notify();
-            });
+            let mut opened = None;
+            loop {
+                let listing = runtime.spawn_blocking(move || {
+                    let microphones = opened.or_else(Microphones::open);
+                    let list = microphones.as_ref().map(Microphones::list);
+                    (microphones, list.unwrap_or_default())
+                });
+                let Ok((kept, microphones)) = listing.await else {
+                    break;
+                };
+                opened = kept;
+                let shown = this.update(cx, |this, cx| this.show_microphones(microphones, cx));
+                if shown.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(DEVICE_INTERVAL).await;
+            }
         });
         let preview = cx.new(|_| Preview::new(services.runtime.clone()));
         let runtime = services.runtime.clone();
@@ -110,7 +122,7 @@ impl PreJoin {
                 if shown.is_err() {
                     break;
                 }
-                cx.background_executor().timer(CAMERA_INTERVAL).await;
+                cx.background_executor().timer(DEVICE_INTERVAL).await;
             }
         });
         Self {
@@ -132,6 +144,19 @@ impl PreJoin {
             _list_cameras: list_cameras,
             _subscription: subscription,
         }
+    }
+
+    fn show_microphones(&mut self, microphones: Vec<AudioDevice>, cx: &mut Context<Self>) {
+        if microphones == self.microphones {
+            return;
+        }
+        // Without the chosen one, the system decides again.
+        self.microphone_id = self
+            .microphone_id
+            .take()
+            .filter(|id| microphones.iter().any(|microphone| microphone.id == *id));
+        self.microphones = microphones;
+        cx.notify();
     }
 
     fn show_cameras(
