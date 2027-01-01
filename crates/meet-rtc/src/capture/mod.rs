@@ -37,12 +37,14 @@ pub enum CaptureError {
 pub struct Capture {
     pub source: RtcVideoSource,
     pub resolution: VideoResolution,
-    stop: Arc<AtomicBool>,
+    _stop: StopOnDrop,
 }
 
-impl Drop for Capture {
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -92,7 +94,8 @@ impl Sink {
 }
 
 /// Starts `run` on a new thread and waits until it reports its resolution
-/// through the first argument. Errors after that go to `failures`.
+/// through the first argument. Errors after that go to `failures`. Dropping the
+/// future before then stops the thread, too.
 async fn spawn<F>(
     name: &str,
     is_screencast: bool,
@@ -128,13 +131,14 @@ where
         })
         .map_err(|_| CaptureError::Stopped)?;
 
+    let stop = StopOnDrop(stop);
     match rx.await {
         Ok((source, resolution)) => {
             drop(error_rx);
             Ok(Capture {
                 source: RtcVideoSource::Native(source),
                 resolution,
-                stop,
+                _stop: stop,
             })
         }
         Err(_) => Err(error_rx.await.unwrap_or(CaptureError::Stopped)),
@@ -182,5 +186,57 @@ impl Ticker {
             thread::sleep(self.next - now);
         }
         self.next = self.next.max(now) + self.interval;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    /// Runs until it is stopped, and says so.
+    fn run_until_stopped(stop: &AtomicBool, stopped: &mpsc::UnboundedSender<()>) {
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = stopped.send(());
+    }
+
+    #[tokio::test]
+    async fn spawn_should_stop_the_thread_when_it_is_cancelled() {
+        let (failures, _failures) = mpsc::unbounded_channel();
+        let (tx, mut stopped) = mpsc::unbounded_channel();
+        let starting = spawn("test", true, failures, move |ready| {
+            run_until_stopped(&ready.stop, &tx);
+            Ok(())
+        });
+        let waited = tokio::time::timeout(Duration::from_millis(50), starting).await;
+        assert!(waited.is_err(), "it never became ready");
+        let stopped = tokio::time::timeout(PATIENCE, stopped.recv()).await;
+        assert_eq!(stopped, Ok(Some(())));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_capture_should_stop_the_thread() {
+        let (failures, _failures) = mpsc::unbounded_channel();
+        let (tx, mut stopped) = mpsc::unbounded_channel();
+        let capture = spawn("test", true, failures, move |ready| {
+            let sink = ready.start(2, 2);
+            run_until_stopped(&sink.stop, &tx);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        drop(capture);
+        let stopped = tokio::time::timeout(PATIENCE, stopped.recv()).await;
+        assert_eq!(stopped, Ok(Some(())));
+    }
+
+    #[tokio::test]
+    async fn spawn_should_report_why_it_could_not_start() {
+        let (failures, _failures) = mpsc::unbounded_channel();
+        let result = spawn("test", true, failures, |_| Err(CaptureError::SourceGone)).await;
+        assert!(matches!(result, Err(CaptureError::SourceGone)));
     }
 }

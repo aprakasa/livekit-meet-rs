@@ -5,6 +5,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::options::VideoEncoding;
@@ -145,6 +147,7 @@ async fn run(
         camera: None,
         background: SharedBackground::default(),
         screen: None,
+        starting_screen: None,
         failures,
         feeds: HashMap::new(),
         last_snapshot: None,
@@ -190,6 +193,16 @@ struct LocalVideo {
     _capture: Capture,
 }
 
+type StartingCapture = BoxFuture<'static, Result<Capture, CaptureError>>;
+
+/// Never resolves while nothing is starting.
+async fn until_started(starting: &mut Option<StartingCapture>) -> Result<Capture, CaptureError> {
+    match starting {
+        Some(starting) => starting.await,
+        None => std::future::pending().await,
+    }
+}
+
 struct Feed {
     video: VideoFeed,
     /// Set for remote tracks, whose resolution follows the size on screen.
@@ -208,6 +221,9 @@ struct Actor {
     camera: Option<LocalVideo>,
     background: SharedBackground,
     screen: Option<LocalVideo>,
+    /// Set until the first frame. That can take long: the user may have to choose
+    /// in a dialog of the system first, or the window may be minimised.
+    starting_screen: Option<StartingCapture>,
     failures: UnboundedSender<(TrackSource, CaptureError)>,
     feeds: HashMap<TrackSid, Feed>,
     last_snapshot: Option<Snapshot>,
@@ -233,8 +249,13 @@ impl Actor {
                     Some(RoomEvent::Disconnected { reason }) => return describe(reason.into()),
                     Some(event) => self.on_room_event(event),
                 },
-                Some((source, error)) = failures.recv() => {
-                    self.warn(error);
+                started = until_started(&mut self.starting_screen) => {
+                    self.starting_screen = None;
+                    if let Err(err) = self.publish_screen(started).await {
+                        self.warn(err);
+                    }
+                }
+                Some((source, error)) = failures.recv() => {                    self.warn(error);
                     self.stop_video(source).await;
                 }
                 _ = housekeeping.tick() => {
@@ -249,6 +270,7 @@ impl Actor {
     async fn shut_down(&mut self) {
         self.camera = None;
         self.screen = None;
+        self.starting_screen = None;
         self.feeds.clear();
         if let Err(err) = self.room.close().await {
             log::debug!("closing the room: {err}");
@@ -273,10 +295,9 @@ impl Actor {
             }
             Command::ShareScreen(source) => {
                 self.stop_video(TrackSource::Screenshare).await;
-                match source {
-                    Some(source) => self.start_screen(source).await,
-                    None => Ok(()),
-                }
+                let failures = self.failures_of(TrackSource::Screenshare);
+                self.starting_screen = source.map(|source| screen::start(source, failures).boxed());
+                Ok(())
             }
             Command::SelectMicrophone(id) => self.select_microphone(&id),
             Command::SelectSpeaker(id) => self.select_speaker(&id),
@@ -385,8 +406,11 @@ impl Actor {
         Ok(())
     }
 
-    async fn start_screen(&mut self, source: ScreenSource) -> Result<(), CommandError> {
-        let capture = screen::start(source, self.failures_of(TrackSource::Screenshare)).await?;
+    async fn publish_screen(
+        &mut self,
+        started: Result<Capture, CaptureError>,
+    ) -> Result<(), CommandError> {
+        let capture = started?;
         let options = TrackPublishOptions {
             source: TrackSource::Screenshare,
             // Text has to stay sharp, so there are no low-resolution layers.
