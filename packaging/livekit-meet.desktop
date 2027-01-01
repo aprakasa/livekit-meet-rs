@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LiveKit Meet
+Comment=Video meetings on LiveKit
+Comment[id]=Rapat video di LiveKit
+Exec=livekit-meet
+Icon=livekit-meet
+Terminal=false
+Categories=Network;AudioVideo;VideoConference;
+StartupWMClass=livekit-meet
