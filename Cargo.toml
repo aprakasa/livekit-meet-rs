@@ -48,7 +48,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
 tract-onnx = { version = "0.23.12", default-features = false }
 url = "2"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 winresource = { version = "0.1.34", default-features = false }
 
 [workspace.lints.rust]
