@@ -30,6 +30,9 @@ tokio.workspace = true
 raw-window-handle.workspace = true
 windows.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 futures.workspace = true
 rstest.workspace = true

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="coral" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff7a66"/>
+      <stop offset="1" stop-color="#e8402d"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#coral)"/>
+  <g fill="#ffffff">
+    <rect x="152" y="292" width="500" height="440" rx="112"/>
+    <path d="M704 462 L826 372 Q872 340 872 396 L872 628 Q872 684 826 652 L704 562 Z" stroke="#ffffff" stroke-width="24" stroke-linejoin="round"/>
+  </g>
+  <!-- The voice is left out of the smallest icons, where it would blur. -->
+  <g id="voice" fill="#e8402d">
+    <rect x="266" y="456" width="56" height="112" rx="28"/>
+    <rect x="374" y="392" width="56" height="240" rx="28"/>
+    <rect x="482" y="456" width="56" height="112" rx="28"/>
+  </g>
+</svg>

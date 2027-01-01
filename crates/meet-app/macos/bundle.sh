@@ -9,9 +9,10 @@ package=$(cargo pkgid --package meet-app)
 
 app="target/LiveKit Meet.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/livekit-meet "$app/Contents/MacOS/"
 cp crates/meet-app/macos/Info.plist "$app/Contents/"
+cp crates/meet-app/assets/icon.icns "$app/Contents/Resources/"
 plutil -insert CFBundleShortVersionString -string "${package##*[@#]}" "$app/Contents/Info.plist"
 
 # Signed for this machine only. Others need a Developer ID and notarisation.
