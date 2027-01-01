@@ -26,11 +26,9 @@ gpui-kit-assets = "1.2.0"
 # The main loop is for Linux, where sharing a screen goes through GLib.
 livekit = { version = "0.15.0", features = ["glib-main-loop", "rustls-tls-native-roots"] }
 livekit-api = { version = "0.12.3", features = ["rustls-tls-native-roots"] }
-livekit-protocol = "0.13.0"
 
 # General
 anyhow = "1"
-axum = "0.8.9"
 dirs = "6"
 env_logger = "0.11"
 futures = "0.3"
@@ -48,7 +46,6 @@ smallvec = "1"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
-tower = { version = "0.5", features = ["util"] }
 tract-onnx = { version = "0.23.12", default-features = false }
 url = "2"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }

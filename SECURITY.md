@@ -14,6 +14,5 @@ Meeting links, names, chat messages and media come from other people and are not
 of a vulnerability:
 
 - a link, a message or a participant that makes the app run code, open files or leak data
-- the LiveKit API secret leaving `meet-server`, or a token that allows more than joining its room
 - a token or a passphrase that ends up in logs or on disk
 - media of an encrypted meeting that can be read without the passphrase

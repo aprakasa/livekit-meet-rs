@@ -1,11 +1,11 @@
-//! What the desktop app and the API server say to each other.
+//! The messages of LiveKit Meet's API.
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-/// Response of `GET /api/connection-details`, identical to LiveKit Meet's.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Response of `GET /api/connection-details`.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionDetails {
     /// The LiveKit server to connect to.
@@ -44,16 +44,15 @@ mod tests {
     }
 
     #[test]
-    fn serialize_should_use_the_web_field_names() {
-        assert_eq!(
-            serde_json::to_value(details()).expect("serializes"),
-            serde_json::json!({
-                "serverUrl": "wss://example.com",
-                "roomName": "abcd-1234",
-                "participantName": "Ayu",
-                "participantToken": "secret-token",
-            })
-        );
+    fn deserialize_should_use_the_web_field_names() {
+        let json = serde_json::json!({
+            "serverUrl": "wss://example.com",
+            "roomName": "abcd-1234",
+            "participantName": "Ayu",
+            "participantToken": "secret-token",
+        });
+        let parsed: ConnectionDetails = serde_json::from_value(json).expect("deserializes");
+        assert_eq!(parsed, details());
     }
 
     #[test]

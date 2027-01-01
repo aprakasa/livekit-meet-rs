@@ -27,8 +27,9 @@ CI also checks licences and known vulnerabilities with `cargo deny check`, and r
 
 ## Architecture
 
+- This is only the client. Tokens come from a LiveKit Meet server, by default `meet.livekit.io`, whose
+  API the app has to match. The LiveKit API secret and token signing never belong in here.
 - `meet-core`: links, room ids, wire types. No UI and no LiveKit dependency.
-- `meet-server`: the only place for the LiveKit API secret. Never move token signing into the app.
 - `meet-rtc`: an actor owns the room. The UI sends `Command`s and receives `MeetingEvent`s. No UI
   dependency, so that another frontend can reuse it.
 - `meet-ui`: GPUI pieces that know `meet-rtc`'s types but not the app's screens.

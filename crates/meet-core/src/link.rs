@@ -145,8 +145,7 @@ pub fn generate_passphrase() -> String {
 }
 
 /// Random lowercase letters and digits from a cryptographically secure source.
-#[must_use]
-pub fn random_string(length: usize) -> String {
+fn random_string(length: usize) -> String {
     const CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut rng = rand::rng();
     (0..length)
