@@ -123,6 +123,8 @@ pub(crate) async fn start(
                 sink.push(&image, PixelOrder::Rgba, width * 4, width, height);
             }
             camera.stop_stream()?;
+            drop(camera);
+            log::info!("camera released");
             Ok(())
         }
         CameraSource::TestPattern => run_test_pattern(&ready.start(WIDTH, HEIGHT), &background),

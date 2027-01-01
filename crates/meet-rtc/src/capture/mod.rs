@@ -159,7 +159,8 @@ pub async fn start_when_told(
     spawn("test-camera", false, failures, move |ready| {
         let _ = opening.send(());
         let _ = told.lock().recv();
-        let sink = ready.start(2, 2);
+        // WebRTC aborts if it has to scale down something much smaller.
+        let sink = ready.start(64, 64);
         while !sink.is_stopped() {
             thread::sleep(Duration::from_millis(5));
         }

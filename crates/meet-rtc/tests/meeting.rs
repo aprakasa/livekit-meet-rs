@@ -21,8 +21,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
 use meet_rtc::{
-    Background, BgraFrame, CameraSource, ChatEntry, Command, Encryption, JoinRequest, Meeting,
-    MeetingEvent, Snapshot, VideoFeed,
+    Background, BgraFrame, CameraPreview, CameraSource, ChatEntry, Command, Encryption,
+    JoinRequest, Meeting, MeetingEvent, PreviewEvent, Snapshot, VideoFeed,
 };
 
 const URL: &str = "ws://127.0.0.1:7880";
@@ -197,6 +197,20 @@ async fn camera_should_be_visible_when_on_from_the_start() {
     let mut budi = Guest::join("test-camera-start", "Budi", None).await;
     let camera = Some(CameraSource::TestPattern);
     let _ayu = Guest::join_with("test-camera-start", "Ayu", None, camera, Background::None).await;
+    see_test_pattern(&budi.others_camera().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server"]
+async fn camera_should_move_from_the_preview_to_the_meeting() {
+    let mut budi = Guest::join("test-preview", "Budi", None).await;
+    let camera = CameraSource::TestPattern;
+    let (preview, mut events) =
+        CameraPreview::start(&Handle::current(), camera.clone(), Background::None);
+    let event = timeout(PATIENCE, events.recv()).await.expect("in time");
+    assert!(matches!(event, Some(PreviewEvent::Started(_))), "{event:?}");
+    drop(preview);
+    let _ayu = Guest::join_with("test-preview", "Ayu", None, Some(camera), Background::None).await;
     see_test_pattern(&budi.others_camera().await).await;
 }
 

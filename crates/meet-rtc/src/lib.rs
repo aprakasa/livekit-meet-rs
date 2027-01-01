@@ -11,6 +11,7 @@ mod audio;
 mod background;
 mod capture;
 mod model;
+mod preview;
 mod video;
 
 pub use actor::{Command, JoinRequest, Meeting};
@@ -22,4 +23,5 @@ pub use model::{
     AudioDevice, AudioDevices, CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent,
     ParticipantView, Quality, Snapshot, Status,
 };
+pub use preview::{CameraPreview, PreviewEvent};
 pub use video::{BgraFrame, VideoFeed};
