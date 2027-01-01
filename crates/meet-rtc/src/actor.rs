@@ -12,6 +12,7 @@ use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::options::VideoEncoding;
 use livekit::participant::ParticipantKind;
 use livekit::prelude::*;
+use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::native::frame_cryptor::EncryptionState;
 use livekit::{SendTextOptions, StreamError, StreamReader, TextStreamReader};
 use parking_lot::Mutex;
@@ -28,6 +29,7 @@ use crate::model::{
     AudioDevice, AudioDevices, CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent,
     ParticipantView, Quality, Snapshot, Status,
 };
+use crate::recorder::{self, Recorder};
 use crate::video::VideoFeed;
 
 /// The topic LiveKit's web components use for chat.
@@ -167,6 +169,8 @@ async fn run(
         microphone_id: None,
         speaker_id: None,
         microphone: None,
+        recorder: None,
+        recorded: recorder::source(),
         open_camera,
         camera: None,
         starting_camera: None,
@@ -232,6 +236,13 @@ struct LocalVideo {
     _capture: Capture,
 }
 
+struct LocalMicrophone {
+    track: LocalAudioTrack,
+    sid: TrackSid,
+    /// Whether it plays what a [`Recorder`] records, and not the SDK.
+    is_own: bool,
+}
+
 type StartingCapture = BoxFuture<'static, Result<Capture, CaptureError>>;
 
 /// [`camera::start`], or what stands in for it in tests.
@@ -265,7 +276,11 @@ struct Actor {
     microphone_id: Option<String>,
     speaker_id: Option<String>,
     /// Published on first use, then muted and unmuted.
-    microphone: Option<LocalAudioTrack>,
+    microphone: Option<LocalMicrophone>,
+    /// Set while the SDK cannot record the microphone that is on.
+    recorder: Option<Recorder>,
+    /// What the `recorder` records.
+    recorded: NativeAudioSource,
     open_camera: OpenCamera,
     camera: Option<LocalVideo>,
     /// Set until the camera is open, which takes some of them seconds.
@@ -316,8 +331,15 @@ impl Actor {
                     }
                 }
                 Some((source, error)) = failures.recv() => {
-                    self.warn(error);
-                    self.stop_video(source).await;
+                    if source == TrackSource::Microphone {
+                        log::warn!("{error}");
+                        if let Err(err) = self.restart_recorder().await {
+                            self.warn(err);
+                        }
+                    } else {
+                        self.warn(error);
+                        self.stop_video(source).await;
+                    }
                 }
                 _ = decryption_retry.tick() => {
                     for identity in &self.undecryptable {
@@ -344,6 +366,7 @@ impl Actor {
             log::debug!("closing the room: {err}");
         }
         self.microphone = None;
+        self.recorder = None;
         self.audio = None;
     }
 
@@ -370,16 +393,16 @@ impl Actor {
                 Ok(())
             }
             Command::SelectMicrophone(id) => {
-                let selected = self.select_microphone(&id);
+                let selected = self.select_microphone(&id).await;
                 self.list_audio_devices();
                 selected
             }
             Command::SelectSpeaker(id) => {
-                let selected = self.select_speaker(&id);
+                let selected = self.select_speaker(&id).await;
                 self.list_audio_devices();
                 selected
             }
-            Command::RefreshAudioDevices => self.refresh_audio_devices(),
+            Command::RefreshAudioDevices => self.refresh_audio_devices().await,
             Command::SendChat(text) => self.send_chat(text).await,
             Command::Leave => Ok(()),
         };
@@ -409,26 +432,30 @@ impl Actor {
         }
     }
 
-    fn refresh_audio_devices(&mut self) -> Result<(), CommandError> {
+    async fn refresh_audio_devices(&mut self) -> Result<(), CommandError> {
         let Some(audio) = &self.audio else {
             return Ok(());
         };
         let devices = devices_of(audio);
         let microphone = match self.microphone_id.take() {
-            Some(id) => self.keep_microphone(id, &devices.microphones),
+            Some(id) => self.keep_microphone(id, &devices.microphones).await,
             None => Ok(()),
         };
         let speaker = match self.speaker_id.take() {
-            Some(id) => self.keep_speaker(id, &devices.speakers),
+            Some(id) => self.keep_speaker(id, &devices.speakers).await,
             None => Ok(()),
         };
         self.list_audio_devices();
         microphone.and(speaker)
     }
 
-    fn keep_microphone(&mut self, id: String, all: &[AudioDevice]) -> Result<(), CommandError> {
+    async fn keep_microphone(
+        &mut self,
+        id: String,
+        all: &[AudioDevice],
+    ) -> Result<(), CommandError> {
         match remaining(&id, all) {
-            Some(device) if device.id != id => self.select_microphone(&device.id),
+            Some(device) if device.id != id => self.select_microphone(&device.id).await,
             device => {
                 self.microphone_id = device.map(|_| id);
                 Ok(())
@@ -436,9 +463,9 @@ impl Actor {
         }
     }
 
-    fn keep_speaker(&mut self, id: String, all: &[AudioDevice]) -> Result<(), CommandError> {
+    async fn keep_speaker(&mut self, id: String, all: &[AudioDevice]) -> Result<(), CommandError> {
         match remaining(&id, all) {
-            Some(device) if device.id != id => self.select_speaker(&device.id),
+            Some(device) if device.id != id => self.select_speaker(&device.id).await,
             device => {
                 self.speaker_id = device.map(|_| id);
                 Ok(())
@@ -448,105 +475,180 @@ impl Actor {
 
     async fn set_microphone(&mut self, on: bool) -> Result<(), CommandError> {
         if on {
-            self.start_recording()?;
+            return self.turn_microphone_on(None).await;
         }
-        let Some(audio) = &self.audio else {
-            return Ok(());
-        };
-        match (&self.microphone, on) {
-            (Some(track), true) => track.unmute(),
-            (Some(track), false) => {
-                track.mute();
-                // Also turns off the system's microphone indicator.
+        self.recorder = None;
+        if let Some(microphone) = &self.microphone {
+            microphone.track.mute();
+            // Also turns off the system's microphone indicator.
+            if let Some(audio) = &self.audio {
                 audio.stop_recording()?;
-            }
-            (None, false) => {}
-            (None, true) => {
-                let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
-                let options = TrackPublishOptions {
-                    source: TrackSource::Microphone,
-                    ..Default::default()
-                };
-                self.room
-                    .local_participant()
-                    .publish_track(LocalTrack::Audio(track.clone()), options)
-                    .await?;
-                self.microphone = Some(track);
             }
         }
         Ok(())
     }
 
-    fn start_recording(&mut self) -> Result<(), CommandError> {
+    fn is_microphone_on(&self) -> bool {
+        let microphone = self.microphone.as_ref();
+        microphone.is_some_and(|microphone| !microphone.track.is_muted())
+    }
+
+    /// Settles for another microphone if the chosen one does not work, preferably
+    /// for the `previous` one.
+    async fn turn_microphone_on(&mut self, previous: Option<&str>) -> Result<(), CommandError> {
+        if let Err(err) = self.record().await {
+            self.replace_microphone(previous, err).await?;
+        }
+        self.publish_microphone().await
+    }
+
+    /// Records with the chosen microphone. The SDK goes first. Both at once would
+    /// send everything twice, as the SDK adds its recording to every track.
+    async fn record(&mut self) -> Result<(), CommandError> {
+        self.recorder = None;
         let audio = self.audio.as_ref().ok_or(CommandError::NoAudioDevice)?;
-        match audio.start_recording() {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                let broken = self.microphone_id.take();
-                self.replace_microphone(broken.as_deref(), err)
+        let Err(err) = audio.start_recording() else {
+            return Ok(());
+        };
+        let started = Recorder::start(
+            self.recorded.clone(),
+            self.microphone_id.clone(),
+            self.speaker_id.clone(),
+            self.failures_of(TrackSource::Microphone),
+        );
+        match started.await {
+            Ok(recorder) => {
+                log::info!("recording without the SDK, as it cannot: {err}");
+                self.recorder = Some(recorder);
+                Ok(())
+            }
+            Err(own) => {
+                log::warn!("recording without the SDK failed, too: {own}");
+                Err(err.into())
             }
         }
     }
 
-    fn select_microphone(&mut self, id: &str) -> Result<(), CommandError> {
-        let Some(audio) = &self.audio else {
+    /// Publishes what is being recorded, in place of an earlier track if that
+    /// plays the other recording.
+    async fn publish_microphone(&mut self) -> Result<(), CommandError> {
+        let audio = self.audio.as_ref().ok_or(CommandError::NoAudioDevice)?;
+        let is_own = self.recorder.is_some();
+        let source = if is_own {
+            RtcAudioSource::Native(self.recorded.clone())
+        } else {
+            audio.rtc_source()
+        };
+        if let Some(microphone) = &self.microphone
+            && microphone.is_own == is_own
+        {
+            microphone.track.unmute();
             return Ok(());
+        }
+        let participant = self.room.local_participant();
+        if let Some(old) = self.microphone.take()
+            && let Err(err) = participant.unpublish_track(&old.sid).await
+        {
+            log::warn!("could not unpublish the microphone: {err}");
+        }
+        let track = LocalAudioTrack::create_audio_track("microphone", source);
+        let options = TrackPublishOptions {
+            source: TrackSource::Microphone,
+            ..Default::default()
+        };
+        let publication = participant
+            .publish_track(LocalTrack::Audio(track.clone()), options)
+            .await?;
+        self.microphone = Some(LocalMicrophone {
+            track,
+            sid: publication.sid(),
+            is_own,
+        });
+        Ok(())
+    }
+
+    /// After a failure, such as when the microphone was unplugged or got another
+    /// format in the system's settings.
+    async fn restart_recorder(&mut self) -> Result<(), CommandError> {
+        self.recorder = None;
+        let failed = self.microphone_id.clone();
+        self.refresh_audio_devices().await?;
+        if self.is_microphone_on() && self.microphone_id == failed {
+            self.turn_microphone_on(None).await?;
+        }
+        Ok(())
+    }
+
+    async fn select_microphone(&mut self, id: &str) -> Result<(), CommandError> {
+        let Some(name) = self.point_sdk_to(id)? else {
+            return Ok(());
+        };
+        self.recorder = None;
+        log::info!("the microphone is now {name}");
+        let previous = self.microphone_id.replace(id.to_owned());
+        if self.is_microphone_on() {
+            self.turn_microphone_on(previous.as_deref()).await?;
+        }
+        Ok(())
+    }
+
+    /// Returns the name of the microphone, or `None` if it is gone. Recording has
+    /// to be started again after this.
+    fn point_sdk_to(&self, id: &str) -> Result<Option<String>, CommandError> {
+        let Some(audio) = &self.audio else {
+            return Ok(None);
         };
         let device = audio.recording_devices().find(|d| d.id.as_str() == id);
         let Some(device) = device else {
-            return Ok(());
+            return Ok(None);
         };
-        if let Err(err) = audio.switch_recording_device(&device.id) {
-            return self.replace_microphone(Some(id), err);
+        // The SDK would start the new one right away, and fail if it cannot use it.
+        if audio.is_recording_initialized() {
+            audio.stop_recording()?;
         }
-        log::info!("the microphone is now {}", device.name);
-        self.microphone_id = Some(id.to_owned());
-        Ok(())
+        audio.switch_recording_device(&device.id)?;
+        Ok(Some(device.name))
     }
 
-    /// Records with another microphone than the `broken` one, or than the system's
-    /// default if that is `None`. The SDK itself would stay with it, in silence.
-    fn replace_microphone(
+    /// Records with another microphone, as the chosen one failed with `err`.
+    async fn replace_microphone(
         &mut self,
-        broken: Option<&str>,
-        err: AudioError,
+        previous: Option<&str>,
+        err: CommandError,
     ) -> Result<(), CommandError> {
         let audio = self.audio.as_ref().ok_or(CommandError::NoAudioDevice)?;
         let devices = devices_of(audio).microphones;
-        let works = |device: &&AudioDevice| {
-            audio
-                .recording_devices()
-                .find(|other| other.id.as_str() == device.id)
-                .is_some_and(|other| {
-                    audio.switch_recording_device(&other.id).is_ok()
-                        && audio.start_recording().is_ok()
-                })
-        };
-        let working = alternatives(broken, self.microphone_id.as_deref(), &devices)
-            .into_iter()
-            .find(works);
-        self.microphone_id = working.map(|device| device.id.clone());
-        let Some(working) = working else {
-            // Nothing is recorded, so do not look as if it were.
-            if let Some(track) = &self.microphone {
-                track.mute();
+        let broken = self.microphone_id.take();
+        for device in alternatives(broken.as_deref(), previous, &devices) {
+            if !matches!(self.point_sdk_to(&device.id), Ok(Some(_))) {
+                continue;
             }
-            return Err(err.into());
-        };
-        let name = devices
-            .iter()
-            .find(|device| Some(device.id.as_str()) == broken)
-            .map_or("The default microphone", |device| &device.name);
-        log::warn!("{name}: {err}");
-        self.warn(format!(
-            "{name} does not work here. Using {} instead.",
-            working.name
-        ));
-        self.list_audio_devices();
-        Ok(())
+            self.microphone_id = Some(device.id.clone());
+            if self.record().await.is_ok() {
+                let name = match &broken {
+                    Some(id) => devices
+                        .iter()
+                        .find(|device| device.id == *id)
+                        .map_or("The chosen microphone", |device| &device.name),
+                    None => "The default microphone",
+                };
+                self.warn(format!(
+                    "{name} does not work here. Using {} instead.",
+                    device.name
+                ));
+                self.list_audio_devices();
+                return Ok(());
+            }
+        }
+        self.microphone_id = None;
+        // Nothing is recorded, so do not look as if it were.
+        if let Some(microphone) = &self.microphone {
+            microphone.track.mute();
+        }
+        Err(err)
     }
 
-    fn select_speaker(&mut self, id: &str) -> Result<(), CommandError> {
+    async fn select_speaker(&mut self, id: &str) -> Result<(), CommandError> {
         if let Some(audio) = &self.audio
             && let Some(device) = audio.playout_devices().find(|d| d.id.as_str() == id)
         {
@@ -554,9 +656,12 @@ impl Actor {
             log::info!("the speaker is now {}", device.name);
             self.speaker_id = Some(id.to_owned());
         }
+        // It removes the echo of one speaker only.
+        if self.recorder.is_some() {
+            self.turn_microphone_on(None).await?;
+        }
         Ok(())
     }
-
     async fn publish_camera(
         &mut self,
         started: Result<Capture, CaptureError>,
@@ -815,7 +920,7 @@ impl Actor {
                 .map(|participant| self.view(&participant))
                 .collect(),
             local: LocalMedia {
-                microphone: self.microphone.as_ref().is_some_and(|mic| !mic.is_muted()),
+                microphone: self.is_microphone_on(),
                 camera: if self.camera.is_some() {
                     CameraState::On
                 } else if self.starting_camera.is_some() {

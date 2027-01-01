@@ -4655,6 +4655,7 @@ dependencies = [
  "thiserror 2.0.28",
  "tokio",
  "tract-onnx",
+ "windows 0.62.2",
 ]
 
 [[package]]

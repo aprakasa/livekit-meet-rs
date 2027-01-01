@@ -12,6 +12,7 @@ mod background;
 mod capture;
 mod model;
 mod preview;
+mod recorder;
 mod video;
 
 pub use actor::{Command, JoinRequest, Meeting};

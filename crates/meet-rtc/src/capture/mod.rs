@@ -17,6 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::background::BackgroundError;
+use crate::recorder::RecorderError;
 
 /// Why a camera or screen could not be captured.
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +32,8 @@ pub enum CaptureError {
     SourceGone,
     #[error("background: {0}")]
     Background(#[from] BackgroundError),
+    #[error("microphone: {0}")]
+    Microphone(#[from] RecorderError),
     #[error("the capture stopped unexpectedly")]
     Stopped,
 }

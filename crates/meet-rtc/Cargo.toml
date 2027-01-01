@@ -17,6 +17,13 @@ thiserror.workspace = true
 tokio.workspace = true
 tract-onnx.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Media_Audio",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
 [dev-dependencies]
 env_logger.workspace = true
 livekit-api.workspace = true
