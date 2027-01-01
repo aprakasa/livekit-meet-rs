@@ -216,8 +216,9 @@ impl RoomView {
     }
 
     fn toggle_camera(&mut self) {
-        let is_on = self.snapshot.local.camera == CameraState::On;
-        let camera = self.camera.clone().filter(|_| !is_on);
+        // While it is starting, a second click cancels that.
+        let is_off = self.snapshot.local.camera == CameraState::Off;
+        let camera = self.camera.clone().filter(|_| is_off);
         self.meeting.send(Command::SetCamera(camera));
     }
 
@@ -235,7 +236,7 @@ impl RoomView {
 
     fn select_camera(&mut self, camera: &CameraSource, cx: &mut Context<Self>) {
         self.camera = Some(camera.clone());
-        if self.snapshot.local.camera == CameraState::On {
+        if self.snapshot.local.camera != CameraState::Off {
             self.meeting.send(Command::SetCamera(self.camera.clone()));
         }
         cx.notify();
@@ -689,7 +690,8 @@ fn audio_items(
 
 fn camera_icon(camera: CameraState) -> IconName {
     match camera {
-        CameraState::Off | CameraState::Starting => IconName::VideoOff,
+        CameraState::Off => IconName::VideoOff,
+        CameraState::Starting => IconName::LoaderCircle,
         CameraState::On => IconName::Video,
     }
 }

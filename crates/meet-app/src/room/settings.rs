@@ -98,7 +98,8 @@ impl Settings {
                 Button::new("settings-camera")
                     .icon(camera_icon(camera))
                     .label(match camera {
-                        CameraState::Off | CameraState::Starting => "Turn on",
+                        CameraState::Off => "Turn on",
+                        CameraState::Starting => "Cancel",
                         CameraState::On => "Turn off",
                     })
                     .disabled(room.camera.is_none())
