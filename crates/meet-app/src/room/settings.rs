@@ -125,7 +125,7 @@ impl Settings {
         let is_on = room.snapshot.local.microphone;
         let name = device_name(
             &room.audio_devices.microphones,
-            room.microphone_id.as_deref(),
+            room.audio_devices.microphone_id.as_deref(),
         );
         let (toggled, listed) = (self.room.clone(), self.room.clone());
         row()
@@ -145,17 +145,22 @@ impl Settings {
                 Button::new("settings-microphones")
                     .label(name)
                     .dropdown_caret(true)
+                    .on_hover(refresh_audio_devices(&self.room))
                     .dropdown_menu(move |menu, _, cx| microphone_items(menu, &listed, cx)),
             )
     }
 
     fn speaker(&self, room: &RoomView) -> impl IntoElement {
-        let name = device_name(&room.audio_devices.speakers, room.speaker_id.as_deref());
+        let name = device_name(
+            &room.audio_devices.speakers,
+            room.audio_devices.speaker_id.as_deref(),
+        );
         let listed = self.room.clone();
         row().child(
             Button::new("settings-speakers")
                 .label(name)
                 .dropdown_caret(true)
+                .on_hover(refresh_audio_devices(&self.room))
                 .dropdown_menu(move |menu, _, cx| speaker_items(menu, &listed, cx)),
         )
     }
@@ -188,6 +193,17 @@ impl Render for Settings {
             ))
             .child(heading("Speaker & headphones"))
             .child(self.speaker(room))
+    }
+}
+
+fn refresh_audio_devices(
+    room: &WeakEntity<RoomView>,
+) -> impl Fn(&bool, &mut Window, &mut App) + use<> {
+    let room = room.clone();
+    move |is_hovered, _, cx| {
+        if *is_hovered {
+            let _ = room.update(cx, |room, _| room.refresh_audio_devices());
+        }
     }
 }
 

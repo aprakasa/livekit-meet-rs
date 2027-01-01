@@ -71,9 +71,7 @@ pub struct RoomView {
     camera: Option<CameraSource>,
     cameras: Vec<CameraSource>,
     audio_devices: AudioDevices,
-    /// Unset until the user picks one.
-    microphone_id: Option<String>,
-    speaker_id: Option<String>,
+
     screens: Vec<ScreenSource>,
     chat: Vec<ChatEntry>,
     chat_input: Entity<InputState>,
@@ -103,7 +101,7 @@ impl RoomView {
                 token: ticket.token,
                 passphrase: ticket.passphrase,
                 microphone: ticket.microphone,
-                microphone_id: ticket.microphone_id.clone(),
+                microphone_id: ticket.microphone_id,
                 camera: ticket.camera.clone().filter(|_| ticket.camera_on),
                 background: ticket.background,
             },
@@ -145,8 +143,7 @@ impl RoomView {
             camera: ticket.camera,
             cameras: ticket.cameras,
             audio_devices: AudioDevices::default(),
-            microphone_id: ticket.microphone_id,
-            speaker_id: None,
+
             screens: Vec::new(),
             chat: Vec::new(),
             chat_input,
@@ -228,18 +225,6 @@ impl RoomView {
         self.meeting.send(Command::SetCamera(camera));
     }
 
-    fn select_microphone(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.microphone_id = Some(id.to_owned());
-        self.meeting.send(Command::SelectMicrophone(id.to_owned()));
-        cx.notify();
-    }
-
-    fn select_speaker(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.speaker_id = Some(id.to_owned());
-        self.meeting.send(Command::SelectSpeaker(id.to_owned()));
-        cx.notify();
-    }
-
     fn select_camera(&mut self, camera: &CameraSource, cx: &mut Context<Self>) {
         self.camera = Some(camera.clone());
         if self.snapshot.local.camera != CameraState::Off {
@@ -297,7 +282,6 @@ impl RoomView {
         }
     }
 
-    /// Windows come and go, so the list is read again whenever it may be needed.
     /// Looks for cameras that were plugged in or out.
     fn refresh_cameras(&mut self, cx: &mut Context<Self>) {
         let listing = self.services.runtime.spawn_blocking(meet_rtc::list_cameras);
@@ -312,6 +296,11 @@ impl RoomView {
         .detach();
     }
 
+    /// Looks for audio devices that were plugged in or out.
+    fn refresh_audio_devices(&self) {
+        self.meeting.send(Command::RefreshAudioDevices);
+    }
+
     fn show_cameras(&mut self, cameras: Vec<CameraSource>, cx: &mut Context<Self>) {
         let is_on = self.snapshot.local.camera != CameraState::Off;
         let camera = cameras::choose(self.camera.as_ref(), is_on, &self.cameras, &cameras);
@@ -324,6 +313,7 @@ impl RoomView {
         cx.notify();
     }
 
+    /// Windows come and go, so the list is read again whenever it may be needed.
     fn refresh_screens(&mut self, cx: &mut Context<Self>) {
         let listing = self.services.runtime.spawn_blocking(meet_rtc::list_screens);
         cx.spawn(async move |this, cx| {
@@ -592,6 +582,7 @@ impl RoomView {
                     .disabled(!is_ready)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.refresh_cameras(cx);
+                        this.refresh_audio_devices();
                         settings::open(&cx.entity(), window, cx);
                     })),
             )
@@ -622,14 +613,22 @@ impl RoomView {
 
     fn audio_menu(cx: &mut Context<Self>) -> impl IntoElement {
         let room = cx.weak_entity();
-        Button::new("audio-devices")
+        let button = Button::new("audio-devices")
             .ghost()
             .icon(IconName::ChevronUp)
-            .tooltip("Audio devices")
-            .dropdown_menu(move |menu, _, cx| {
+            .tooltip("Audio devices");
+        // A button cannot have both a tooltip and a listener of its own.
+        div()
+            .id("audio-menu")
+            .on_hover(cx.listener(|this, is_hovered, _, _| {
+                if *is_hovered {
+                    this.refresh_audio_devices();
+                }
+            }))
+            .child(button.dropdown_menu(move |menu, _, cx| {
                 let menu = microphone_items(menu.label("Microphone"), &room, cx);
                 speaker_items(menu.separator().label("Speaker"), &room, cx)
-            })
+            }))
     }
 
     fn camera_menu(cx: &mut Context<Self>) -> impl IntoElement {
@@ -638,7 +637,6 @@ impl RoomView {
             .ghost()
             .icon(IconName::ChevronUp)
             .tooltip("Cameras");
-        // A button cannot have both a tooltip and a listener of its own.
         div()
             .id("camera-menu")
             .on_hover(cx.listener(|this, is_hovered, _, cx| {
@@ -694,9 +692,9 @@ fn microphone_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> P
         return menu;
     };
     let view = view.read(cx);
-    let selected = view.microphone_id.as_deref();
+    let selected = view.audio_devices.microphone_id.as_deref();
     let devices = &view.audio_devices.microphones;
-    audio_items(menu, devices, selected, room, RoomView::select_microphone)
+    audio_items(menu, devices, selected, room, Command::SelectMicrophone)
 }
 
 fn speaker_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> PopupMenu {
@@ -704,9 +702,9 @@ fn speaker_items(menu: PopupMenu, room: &WeakEntity<RoomView>, cx: &App) -> Popu
         return menu;
     };
     let view = view.read(cx);
-    let selected = view.speaker_id.as_deref();
+    let selected = view.audio_devices.speaker_id.as_deref();
     let devices = &view.audio_devices.speakers;
-    audio_items(menu, devices, selected, room, RoomView::select_speaker)
+    audio_items(menu, devices, selected, room, Command::SelectSpeaker)
 }
 
 fn audio_items(
@@ -714,7 +712,7 @@ fn audio_items(
     devices: &[AudioDevice],
     selected: Option<&str>,
     room: &WeakEntity<RoomView>,
-    select: fn(&mut RoomView, &str, &mut Context<RoomView>),
+    select: fn(String) -> Command,
 ) -> PopupMenu {
     devices.iter().fold(menu, |menu, device| {
         let room = room.clone();
@@ -723,7 +721,7 @@ fn audio_items(
             PopupMenuItem::new(device.name.clone())
                 .checked(selected == Some(device.id.as_str()))
                 .on_click(move |_, _, cx| {
-                    let _ = room.update(cx, |room, cx| select(room, &id, cx));
+                    let _ = room.update(cx, |room, _| room.meeting.send(select(id.clone())));
                 }),
         )
     })
