@@ -953,7 +953,7 @@ version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd44d82755fb9210fb10d9daf8dd7e522da0efe1d5f263cffc5db07725663ff"
 dependencies = [
- "smallvec",
+ "smallvec 1.16.8",
  "target-lexicon",
 ]
 
@@ -1951,7 +1951,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "multiversion",
  "rayon-core",
- "smallvec",
+ "smallvec 1.16.8",
  "zune-inflate",
 ]
 
@@ -2428,7 +2428,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2460,7 +2460,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "memchr",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -2612,7 +2612,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slotmap",
- "smallvec",
+ "smallvec 1.16.8",
  "spin 0.10.1",
  "strum",
  "taffy",
@@ -2660,7 +2660,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "smallvec",
+ "smallvec 1.16.8",
  "smol",
  "sys-locale",
  "tracing",
@@ -2708,7 +2708,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "similar",
- "smallvec",
+ "smallvec 1.16.8",
  "smol",
  "tracing",
  "unicode-bidi",
@@ -2851,7 +2851,7 @@ dependencies = [
  "parking_lot",
  "pathfinder_geometry",
  "serde_json",
- "smallvec",
+ "smallvec 1.16.8",
  "thiserror 2.0.28",
  "zed-font-kit",
 ]
@@ -2905,7 +2905,7 @@ dependencies = [
  "open",
  "parking_lot",
  "raw-window-handle",
- "smallvec",
+ "smallvec 1.16.8",
  "smol",
  "strum",
  "url",
@@ -2957,7 +2957,7 @@ dependencies = [
  "raw-window-handle",
  "semver",
  "serde_json",
- "smallvec",
+ "smallvec 1.16.8",
  "strum",
  "uuid",
 ]
@@ -2981,7 +2981,7 @@ dependencies = [
  "log",
  "parking_lot",
  "raw-window-handle",
- "smallvec",
+ "smallvec 1.16.8",
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",
@@ -3014,7 +3014,7 @@ dependencies = [
  "parking_lot",
  "rand 0.9.5",
  "raw-window-handle",
- "smallvec",
+ "smallvec 1.16.8",
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -3066,7 +3066,7 @@ dependencies = [
  "parking_lot",
  "profiling",
  "raw-window-handle",
- "smallvec",
+ "smallvec 1.16.8",
  "swash",
  "ttf-parser",
  "unicode-bidi",
@@ -3132,7 +3132,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e20f99e46474f56bd905c56e817ebddcf377a611f94c53ac4649e4d3fa3c0cd0"
 dependencies = [
  "arraydeque",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -3176,7 +3176,7 @@ dependencies = [
  "bytemuck",
  "core_maths",
  "read-fonts 0.37.0",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -3188,7 +3188,7 @@ dependencies = [
  "bitflags 2.13.4",
  "bytemuck",
  "read-fonts 0.41.0",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -3384,7 +3384,7 @@ dependencies = [
  "httparse",
  "itoa",
  "pin-project-lite",
- "smallvec",
+ "smallvec 1.16.8",
  "tokio",
  "want",
 ]
@@ -3514,7 +3514,7 @@ dependencies = [
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
- "smallvec",
+ "smallvec 1.16.8",
  "zerovec",
 ]
 
@@ -3573,7 +3573,7 @@ dependencies = [
  "icu_provider",
  "icu_segmenter_data",
  "potential_utf",
- "smallvec",
+ "smallvec 1.16.8",
  "utf8_iter",
  "zerotrie",
  "zerovec",
@@ -3598,7 +3598,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
 dependencies = [
  "idna_adapter",
- "smallvec",
+ "smallvec 1.16.8",
  "utf8_iter",
 ]
 
@@ -4061,7 +4061,7 @@ dependencies = [
  "arrayvec",
  "euclid",
  "polycool",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -4667,7 +4667,7 @@ dependencies = [
  "image",
  "meet-rtc",
  "rstest",
- "smallvec",
+ "smallvec 2.0.0",
 ]
 
 [[package]]
@@ -5176,7 +5176,7 @@ dependencies = [
  "once_cell",
  "rand 0.9.5",
  "serde",
- "smallvec",
+ "smallvec 1.16.8",
  "zeroize",
 ]
 
@@ -5748,7 +5748,7 @@ dependencies = [
  "cfg-if 1.0.5",
  "libc",
  "redox_syscall",
- "smallvec",
+ "smallvec 1.16.8",
  "windows-link 0.2.1",
 ]
 
@@ -6565,7 +6565,7 @@ dependencies = [
  "foldhash 0.2.0",
  "font-types 0.12.7",
  "once_cell",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -6873,7 +6873,7 @@ dependencies = [
  "regex",
  "rust-i18n-macro",
  "rust-i18n-support",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -7192,7 +7192,7 @@ dependencies = [
  "nohash-hasher",
  "num-traits",
  "serde_core",
- "smallvec",
+ "smallvec 1.16.8",
  "zmij",
 ]
 
@@ -7463,7 +7463,7 @@ dependencies = [
  "bytemuck",
  "once_cell",
  "read-fonts 0.47.0",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -7484,9 +7484,15 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.7"
+version = "1.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
+
+[[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 
 [[package]]
 name = "smol"
@@ -7804,7 +7810,7 @@ dependencies = [
  "rustc-hash 2.1.5",
  "serde",
  "slotmap",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -8291,7 +8297,7 @@ dependencies = [
  "pastey 0.2.4",
  "rustfft",
  "serde",
- "smallvec",
+ "smallvec 1.16.8",
  "tract-data",
  "tract-linalg",
 ]
@@ -8318,7 +8324,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "parking_lot",
- "smallvec",
+ "smallvec 1.16.8",
  "string-interner",
 ]
 
@@ -8401,7 +8407,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "prost",
- "smallvec",
+ "smallvec 1.16.8",
  "tract-extra",
  "tract-hir",
  "tract-nnef",
@@ -8881,7 +8887,7 @@ dependencies = [
  "log",
  "rustix 1.1.7",
  "scoped-tls",
- "smallvec",
+ "smallvec 1.16.8",
  "wayland-sys",
 ]
 
@@ -9053,7 +9059,7 @@ dependencies = [
  "naga",
  "profiling",
  "raw-window-handle",
- "smallvec",
+ "smallvec 1.16.8",
  "static_assertions",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -9087,7 +9093,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "scopeguard",
- "smallvec",
+ "smallvec 1.16.8",
  "thiserror 2.0.28",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
@@ -9185,7 +9191,7 @@ dependencies = [
  "raw-window-metal",
  "renderdoc-sys",
  "scopeguard",
- "smallvec",
+ "smallvec 1.16.8",
  "static_assertions",
  "thiserror 2.0.28",
  "wasm-bindgen",
