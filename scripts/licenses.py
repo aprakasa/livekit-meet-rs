@@ -1,4 +1,4 @@
-"""Collects the licenses of everything that ends up in the app and the server.
+"""Collects the licenses of everything that ends up in the app.
 
 Usage: python scripts/licenses.py <rust target> <output directory>
 
@@ -36,7 +36,7 @@ def run(*command):
 def shipped_crates(target):
     """The packages linked into the binary, without build tools, macros and tests."""
     tree = run(
-        "cargo", "tree", "--locked", "--workspace", "--target", target,
+        "cargo", "tree", "--locked", "--package", "meet-app", "--target", target,
         "--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}",
     )
     shipped = {tuple(line.split()[:2]) for line in tree.splitlines() if line}
@@ -47,12 +47,12 @@ def shipped_crates(target):
     crates = [
         package
         for package in metadata["packages"]
-        if package["source"] and (package["name"], "v" + package["version"]) in shipped
+        if (package["name"], "v" + package["version"]) in shipped
     ]
-    # Everything in the tree except this workspace itself.
-    expected = len(shipped) - len(metadata["workspace_members"])
-    if len(crates) != expected:
-        sys.exit(f"Found {len(crates)} of the {expected} crates")
+    if len(crates) != len(shipped):
+        sys.exit(f"Found {len(crates)} of the {len(shipped)} crates")
+    # The crates of this workspace have no source.
+    crates = [crate for crate in crates if crate["source"]]
     return sorted(crates, key=lambda crate: (crate["name"].lower(), crate["version"]))
 
 

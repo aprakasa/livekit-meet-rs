@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the app and the server for one platform and packs them into dist/.
+# Builds the app for one platform and packs it into dist/.
 # Usage: scripts/package.sh <rust target> <package name, such as linux-x64>
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,14 +8,12 @@ target=$1
 name=$2
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 app="livekit-meet-$version-$name"
-server="livekit-meet-server-$version-$name"
 build="target/$target/release"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p dist
 
 cargo build --release --locked --package meet-app --target "$target"
-cargo build --release --locked --package meet-server --target "$target"
 
 # Some systems only have one of these names.
 python=$(command -v python || command -v python3)
@@ -25,26 +23,15 @@ cp crates/meet-rtc/assets/SOURCES.md "$work/licenses/media.md"
 webrtc=$(find target/release/build "$build/build" -path '*livekit_webrtc*' -name LICENSE.md -print -quit 2> /dev/null || true)
 cp "${webrtc:?WebRTC came without its licenses}" "$work/licenses/webrtc.md"
 
-server_files() {
-    mkdir "$work/$server"
-    cp "$build/meet-server${1:-}" LICENSE .env.example "$work/$server/"
-    cp -R "$work/licenses" "$work/$server/"
-}
-
 windows() {
-    server_files .exe
     mkdir "$work/$app"
     cp "$build/livekit-meet.exe" LICENSE "$work/$app/"
     cp -R "$work/licenses" "$work/$app/"
-    for package in "$app" "$server"; do
-        (cd "$work" && 7z a -bso0 "$package.zip" "$package")
-        mv "$work/$package.zip" dist/
-    done
+    (cd "$work" && 7z a -bso0 "$app.zip" "$app")
+    mv "$work/$app.zip" dist/
 }
 
 macos() {
-    server_files
-    tar -C "$work" -czf "dist/$server.tar.gz" "$server"
     crates/meet-app/macos/bundle.sh "$target"
     local bundle="target/LiveKit Meet.app"
     cp LICENSE "$bundle/Contents/Resources/"
@@ -56,9 +43,6 @@ macos() {
 }
 
 linux() {
-    server_files
-    tar -C "$work" -czf "dist/$server.tar.gz" "$server"
-
     local root="$work/$app"
     install -D -m 755 "$build/livekit-meet" "$root/usr/bin/livekit-meet"
     install -D -m 644 packaging/livekit-meet.desktop "$root/usr/share/applications/livekit-meet.desktop"

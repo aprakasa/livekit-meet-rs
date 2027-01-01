@@ -12,6 +12,5 @@ The packages are not signed with a paid certificate, so the system warns at the 
 - Windows: choose **More info**, then **Run anyway**.
 - macOS: open **System Settings → Privacy & Security** and choose **Open Anyway**.
 
-`livekit-meet-server-…` is the token server, for those who host their own meetings. `SHA256SUMS`
-has the checksums. `gh attestation verify <file> --repo aprakasa/livekit-meet-rs` proves that a
-file was built by this repository.
+`SHA256SUMS` has the checksums. `gh attestation verify <file> --repo aprakasa/livekit-meet-rs`
+proves that a file was built by this repository.
