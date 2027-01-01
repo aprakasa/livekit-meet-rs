@@ -19,7 +19,7 @@ use gpui_kit_assets::IconName;
 
 use meet_core::MeetingLink;
 use meet_rtc::{
-    AudioDevice, AudioDevices, CameraSource, ChatEntry, Command, JoinRequest, Meeting,
+    AudioDevice, AudioDevices, CameraSource, ChatEntry, Command, Encryption, JoinRequest, Meeting,
     MeetingEvent, ParticipantView, ScreenSource, Snapshot, Status, VideoFeed,
 };
 use meet_ui::{ParticipantTile, TileKind, VideoFit, VideoView, grid, theme};
@@ -62,6 +62,7 @@ pub struct RoomView {
     services: Services,
     meeting: Meeting,
     link: Option<MeetingLink>,
+    /// Whether the user has a passphrase, not whether everyone encrypts.
     is_encrypted: bool,
     status: Status,
     snapshot: Snapshot,
@@ -308,7 +309,12 @@ impl RoomView {
         let video = feed
             .as_ref()
             .and_then(|feed| self.videos.get(&feed.id()).cloned());
-        ParticipantTile::new(participant, kind, video)
+        let tile = ParticipantTile::new(participant, kind, video);
+        if self.is_encrypted {
+            tile.in_encrypted_meeting(participant.encryption)
+        } else {
+            tile
+        }
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -339,7 +345,12 @@ impl RoomView {
                 )
             })
             .when(self.is_encrypted, |this| {
-                this.child(pill("Encrypted", theme::border(cx)))
+                let pill = |label| pill(label, theme::border(cx));
+                this.child(if is_fully_encrypted(&self.snapshot.participants) {
+                    pill("Encrypted")
+                } else {
+                    pill("Not fully encrypted").text_color(theme::warning(cx))
+                })
             })
             .when(self.snapshot.is_recording, |this| {
                 this.child(pill("Recording", theme::danger(cx)).text_color(gpui::white()))
@@ -708,6 +719,13 @@ fn unread_badge(unread: usize, cx: &App) -> Div {
         )
 }
 
+/// Whether nobody is known to send anything that others could listen in on.
+fn is_fully_encrypted(participants: &[ParticipantView]) -> bool {
+    participants
+        .iter()
+        .all(|participant| participant.encryption != Encryption::Unencrypted)
+}
+
 fn badge_text(unread: usize) -> String {
     if unread > 99 {
         "99+".to_owned()
@@ -760,6 +778,8 @@ impl Render for RoomView {
 mod tests {
     use rstest::rstest;
 
+    use meet_rtc::Quality;
+
     use super::*;
 
     #[rstest]
@@ -768,6 +788,29 @@ mod tests {
     #[case::too_many(100, "99+")]
     fn badge_text_should_stay_short(#[case] unread: usize, #[case] expected: &str) {
         assert_eq!(badge_text(unread), expected);
+    }
+
+    #[rstest]
+    #[case::nobody(&[], true)]
+    #[case::encrypted(&[Encryption::Encrypted, Encryption::Unknown], true)]
+    #[case::other_key(&[Encryption::Encrypted, Encryption::Undecryptable], true)]
+    #[case::one_without(&[Encryption::Encrypted, Encryption::Unencrypted], false)]
+    fn is_fully_encrypted_should_tell(#[case] encryption: &[Encryption], #[case] expected: bool) {
+        let participants: Vec<_> = encryption
+            .iter()
+            .map(|encryption| ParticipantView {
+                identity: String::new(),
+                name: String::new(),
+                is_local: false,
+                is_speaking: false,
+                is_muted: false,
+                quality: Quality::Good,
+                encryption: *encryption,
+                camera: None,
+                screen: None,
+            })
+            .collect();
+        assert_eq!(is_fully_encrypted(&participants), expected);
     }
 
     /// GPUI panics on a shortcut it cannot parse.
