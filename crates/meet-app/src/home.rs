@@ -17,7 +17,7 @@ use crate::{appearance, server};
 /// Where the user wants to go.
 #[derive(Clone)]
 pub enum Destination {
-    /// A meeting on the configured server.
+    /// A meeting on the link's server, or on the configured one if it names none.
     Meeting(MeetingLink),
     /// Any LiveKit server, with a token made elsewhere.
     Custom {
@@ -50,6 +50,8 @@ pub struct Home {
     server_url: Entity<InputState>,
     token: Entity<InputState>,
     passphrase: Entity<InputState>,
+    /// A link to another server, until the user agrees to go there.
+    unconfirmed: Option<MeetingLink>,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -96,6 +98,7 @@ impl Home {
             server_url,
             token,
             passphrase,
+            unconfirmed: None,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -114,11 +117,21 @@ impl Home {
             Tab::Custom => self.custom_destination(cx),
         };
         match destination {
+            Ok(Destination::Meeting(link)) if other_server(&link, &self.meet_server).is_some() => {
+                self.unconfirmed = Some(link);
+                cx.notify();
+            }
             Ok(destination) => cx.emit(HomeEvent::Open(destination)),
             Err(error) => {
                 self.error = Some(error.into());
                 cx.notify();
             }
+        }
+    }
+
+    fn confirm_server(&mut self, cx: &mut Context<Self>) {
+        if let Some(link) = self.unconfirmed.take() {
+            cx.emit(HomeEvent::Open(Destination::Meeting(link)));
         }
     }
 
@@ -171,6 +184,7 @@ impl Home {
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
+                this.unconfirmed = None;
                 this.error = None;
                 cx.notify();
             }));
@@ -213,6 +227,59 @@ impl Home {
                     ),
             )
             .child(self.server_row(cx))
+    }
+
+    /// Links come from others, so nothing is sent to an unfamiliar server unasked.
+    fn server_question(&self, server: &str, cx: &mut Context<Self>) -> Div {
+        let muted = |text: String| {
+            div()
+                .text_size(px(14.))
+                .text_color(theme::muted_text(cx))
+                .child(text)
+        };
+        column()
+            .child("This meeting is on another server:")
+            // Never shortened, as the end of an address tells whose it is.
+            .child(
+                div()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(theme::background(cx))
+                    .child(server.to_owned()),
+            )
+            .child(muted(
+                "It will receive your name and host the meeting. Only continue if you trust it."
+                    .to_owned(),
+            ))
+            .when(server.starts_with("http://"), |this| {
+                this.child(error_text(
+                    &"The connection to this server is not secure.".into(),
+                    cx,
+                ))
+            })
+            .child(muted(format!(
+                "Your usual server stays {}.",
+                server::short_name(&self.meet_server)
+            )))
+            .child(
+                Button::new("confirm-server")
+                    .primary()
+                    .large()
+                    .w_full()
+                    .label("Continue")
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_server(cx))),
+            )
+            .child(
+                Button::new("cancel-server")
+                    .ghost()
+                    .w_full()
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.unconfirmed = None;
+                        cx.notify();
+                    })),
+            )
     }
 
     /// Which LiveKit Meet the meetings are on, and the way to change it.
@@ -266,6 +333,11 @@ impl Home {
     }
 }
 
+/// The link's server, if the user did not choose it. Both are origins.
+fn other_server<'a>(link: &'a MeetingLink, current: &str) -> Option<&'a str> {
+    link.server.as_deref().filter(|server| *server != current)
+}
+
 pub fn column() -> Div {
     div().flex().flex_col().gap(px(14.))
 }
@@ -304,9 +376,14 @@ impl Render for Home {
             .gap(px(4.))
             .child(self.tab_button(Tab::Meeting, "Meeting", cx))
             .child(self.tab_button(Tab::Custom, "Custom server", cx));
-        let content = match self.tab {
-            Tab::Meeting => self.meeting_tab(cx),
-            Tab::Custom => self.custom_tab(cx),
+        let unconfirmed = self
+            .unconfirmed
+            .as_ref()
+            .and_then(|link| other_server(link, &self.meet_server));
+        let content = match (self.tab, unconfirmed) {
+            (Tab::Meeting, Some(server)) => self.server_question(server, cx),
+            (Tab::Meeting, None) => self.meeting_tab(cx),
+            (Tab::Custom, _) => self.custom_tab(cx),
         };
         div()
             .size_full()
@@ -333,5 +410,28 @@ impl Render for Home {
                         this.child(error_text(error, cx))
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::bare_code("abcd-1234", None)]
+    #[case::same_server("https://meet.test/rooms/r", None)]
+    #[case::same_server_in_other_words("https://MEET.test:443/rooms/r#secret", None)]
+    #[case::other_server("https://meet.example.com/rooms/r", Some("https://meet.example.com"))]
+    #[case::other_port("https://meet.test:8443/rooms/r", Some("https://meet.test:8443"))]
+    #[case::without_encryption("http://meet.test/rooms/r", Some("http://meet.test"))]
+    fn other_server_should_name_what_the_user_did_not_choose(
+        #[case] input: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        let link = MeetingLink::parse(input).expect("is a link");
+        let current = server::parse("meet.test").expect("is a server");
+        assert_eq!(other_server(&link, &current), expected);
     }
 }

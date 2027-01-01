@@ -7,6 +7,7 @@ use gpui::{
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 
+use meet_core::MeetingLink;
 use meet_ui::theme;
 
 use crate::api::Services;
@@ -54,15 +55,29 @@ impl MeetApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let services = self.services.clone();
+        // A link may lead to another server, but only for its own meeting.
+        let services = match &destination {
+            Destination::Meeting(MeetingLink {
+                server: Some(server),
+                ..
+            }) => self.services.on_server(server),
+            _ => self.services.clone(),
+        };
+        let for_room = services.clone();
         let view = cx.new(|cx| PreJoin::new(services, destination, window, cx));
-        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-            PreJoinEvent::Back => {
-                let home = Self::home(&this.services, window, cx);
-                this.show(home, cx);
-            }
-            PreJoinEvent::Join(ticket) => this.show_room((**ticket).clone(), window, cx),
-        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event, window, cx| match event {
+                PreJoinEvent::Back => {
+                    let home = Self::home(&this.services, window, cx);
+                    this.show(home, cx);
+                }
+                PreJoinEvent::Join(ticket) => {
+                    this.show_room(for_room.clone(), (**ticket).clone(), window, cx);
+                }
+            },
+        );
         let screen = Screen {
             view: view.into(),
             _events: events,
@@ -70,8 +85,13 @@ impl MeetApp {
         self.show(screen, cx);
     }
 
-    fn show_room(&mut self, ticket: Ticket, window: &mut Window, cx: &mut Context<Self>) {
-        let services = self.services.clone();
+    fn show_room(
+        &mut self,
+        services: Services,
+        ticket: Ticket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let view = cx.new(|cx| RoomView::new(services, ticket, window, cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             let RoomClosed { error } = event;

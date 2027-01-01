@@ -28,6 +28,14 @@ impl Services {
         }
     }
 
+    /// The same services with another LiveKit Meet server, for a single meeting.
+    pub fn on_server(&self, server: &str) -> Self {
+        Self {
+            api_url: server.to_owned(),
+            ..self.clone()
+        }
+    }
+
     /// Asks the server for a token to join `room` as `name`.
     pub async fn connection_details(&self, room: &str, name: &str) -> Result<ConnectionDetails> {
         let request = self
@@ -114,6 +122,21 @@ mod tests {
         let (services, _) = services(&runtime, "200 OK", body);
         let details = block_on(services.connection_details("r", "p"));
         assert_eq!(details.expect("succeeds").participant_token, "t");
+    }
+
+    #[test]
+    fn on_server_should_send_requests_to_that_server_only() {
+        let runtime = Runtime::new().expect("starts");
+        let (meeting, request) = services(&runtime, "200 OK", "");
+        let usual = Services {
+            api_url: "http://usual.invalid".to_owned(),
+            ..meeting.clone()
+        };
+        let services = usual.on_server(&meeting.api_url);
+        block_on(services.set_recording(true, "r")).expect("succeeds");
+        let request = request.join().expect("answers");
+        assert!(request.starts_with("GET /api/record/start"), "{request}");
+        assert_eq!(usual.api_url, "http://usual.invalid");
     }
 
     #[test]
