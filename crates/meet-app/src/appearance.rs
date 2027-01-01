@@ -1,5 +1,8 @@
 //! Whether the app is light, dark, or like the rest of the system.
 
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
 use gpui::{Anchor, App, Global, IntoElement, Window, WindowAppearance};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -49,15 +52,46 @@ impl Appearance {
     fn mode(self, system: WindowAppearance) -> ThemeMode {
         self.forced().unwrap_or(system).into()
     }
+
+    /// The last choice, or the default if there is none that makes sense.
+    fn load(file: &Path) -> Self {
+        let saved = fs::read_to_string(file).unwrap_or_default();
+        Self::ALL
+            .into_iter()
+            .find(|appearance| appearance.name() == saved.trim())
+            .unwrap_or_default()
+    }
+
+    fn save(self, file: &Path) -> io::Result<()> {
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(file, self.name())
+    }
 }
 
-/// Applies the appearance, and keeps up when the system's changes.
+/// Where the choice outlives the app.
+fn file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("livekit-meet").join("appearance"))
+}
+
+/// Applies the last choice, and keeps up when the system's appearance changes.
 pub fn init(window: &mut Window, cx: &mut App) {
-    choose(Appearance::default(), window, cx);
+    let appearance = file().map_or_else(Appearance::default, |file| Appearance::load(&file));
+    set(appearance, window, cx);
     window.observe_window_appearance(apply).detach();
 }
 
 fn choose(appearance: Appearance, window: &mut Window, cx: &mut App) {
+    set(appearance, window, cx);
+    if let Some(file) = file()
+        && let Err(err) = appearance.save(&file)
+    {
+        log::warn!("could not remember the appearance: {err}");
+    }
+}
+
+fn set(appearance: Appearance, window: &mut Window, cx: &mut App) {
     cx.set_global(appearance);
     // Only macOS can recolour the title bar; elsewhere it stays the system's.
     cx.set_window_appearance(appearance.forced());
@@ -111,5 +145,34 @@ mod tests {
         #[case] expected: ThemeMode,
     ) {
         assert_eq!(appearance.mode(system), expected);
+    }
+
+    #[rstest]
+    #[case::system(Appearance::System)]
+    #[case::light(Appearance::Light)]
+    #[case::dark(Appearance::Dark)]
+    fn load_should_return_what_was_saved(#[case] appearance: Appearance) -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("not-yet-there").join("appearance");
+        appearance.save(&file)?;
+        assert_eq!(Appearance::load(&file), appearance);
+        Ok(())
+    }
+
+    #[test]
+    fn load_should_follow_the_system_without_a_file() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("appearance");
+        assert_eq!(Appearance::load(&file), Appearance::System);
+        Ok(())
+    }
+
+    #[test]
+    fn load_should_follow_the_system_after_an_unknown_choice() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("appearance");
+        fs::write(&file, "Sepia")?;
+        assert_eq!(Appearance::load(&file), Appearance::System);
+        Ok(())
     }
 }

@@ -4676,6 +4676,7 @@ name = "meet-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "env_logger",
  "futures",
  "gpui",
@@ -4689,6 +4690,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rstest",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
