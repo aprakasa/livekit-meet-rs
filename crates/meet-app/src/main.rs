@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+#[cfg(target_os = "macos")]
+mod app_menu;
 mod home;
 mod meet_app;
 mod pre_join;
@@ -30,6 +32,8 @@ fn main() -> Result<()> {
             gpui_component::init(cx);
             theme::apply(cx);
             room::bind_keys(cx);
+            #[cfg(target_os = "macos")]
+            app_menu::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
