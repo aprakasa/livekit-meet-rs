@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.aprakasa.livekit-meet-rs</string>
+    <key>CFBundleName</key>
+    <string>LiveKit Meet</string>
+    <key>CFBundleExecutable</key>
+    <string>livekit-meet</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>Others in the meeting see your camera while it is on.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Others in the meeting hear you while your microphone is on.</string>
+</dict>
+</plist>
