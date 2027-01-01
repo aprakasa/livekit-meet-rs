@@ -17,6 +17,7 @@ use livekit::{SendTextOptions, StreamError, StreamReader, TextStreamReader};
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::timeout;
 
 use crate::background::{Background, SharedBackground};
 use crate::capture::camera::{self, CameraSource};
@@ -36,6 +37,8 @@ const KEY_INDEX: i32 = 0;
 /// How many frames of a participant may fail to decrypt, as in the web app.
 const DECRYPTION_FAILURE_TOLERANCE: i32 = 10;
 const DECRYPTION_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+/// How long a device may take to close before the meeting stops waiting for it.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How to join a meeting.
 pub struct JoinRequest {
@@ -106,7 +109,8 @@ impl Meeting {
         let _ = self.commands.send(command);
     }
 
-    /// Resolves once the meeting has been left and its devices released.
+    /// Resolves once the meeting has been left and its devices released, which a
+    /// camera that is still opening delays. A device that hangs is given up on.
     pub fn closed(&self) -> impl Future<Output = ()> + use<> {
         let commands = self.commands.clone();
         async move { commands.closed().await }
@@ -149,7 +153,7 @@ async fn run(
         }
     };
 
-    let (failures, failure_rx) = unbounded_channel();
+    let (failures, mut failure_rx) = unbounded_channel();
     let mut actor = Actor {
         room,
         events,
@@ -178,9 +182,15 @@ async fn run(
     for command in pending {
         actor.handle(command).await;
     }
-    let error = actor.run(&mut commands, room_events, failure_rx).await;
+    let error = actor.run(&mut commands, room_events, &mut failure_rx).await;
     actor.shut_down().await;
     actor.emit(MeetingEvent::Ended { error });
+    drop(actor);
+    // Each capture keeps a sender until its thread has released the device.
+    let released = async { while failure_rx.recv().await.is_some() {} };
+    if timeout(RELEASE_TIMEOUT, released).await.is_err() {
+        log::warn!("a camera or screen is still in use after the meeting");
+    }
 }
 
 fn room_options(passphrase: Option<&str>) -> RoomOptions {
@@ -264,7 +274,7 @@ impl Actor {
         &mut self,
         commands: &mut UnboundedReceiver<Command>,
         mut room_events: UnboundedReceiver<RoomEvent>,
-        mut failures: UnboundedReceiver<(TrackSource, CaptureError)>,
+        failures: &mut UnboundedReceiver<(TrackSource, CaptureError)>,
     ) -> Option<String> {
         let mut housekeeping = tokio::time::interval(HOUSEKEEPING_INTERVAL);
         let mut decryption_retry = tokio::time::interval(DECRYPTION_RETRY_INTERVAL);
@@ -810,7 +820,6 @@ mod tests {
     use livekit_api::access_token::{AccessToken, VideoGrants};
     use nokhwa::utils::CameraIndex;
     use rstest::rstest;
-    use tokio::time::timeout;
 
     use crate::capture::start_when_told;
 
@@ -913,6 +922,23 @@ mod tests {
         ayu.meeting.send(Command::Leave);
         ayu.event(|event| matches!(event, MeetingEvent::Ended { error: None }))
             .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a LiveKit dev server"]
+    async fn closed_should_wait_until_the_camera_is_released() {
+        let mut ayu = SlowStart::join("test-slow-closed").await;
+        ayu.camera(CameraState::Starting).await;
+        ayu.meeting.send(Command::Leave);
+        ayu.event(|event| matches!(event, MeetingEvent::Ended { error: None }))
+            .await;
+        let closed = ayu.meeting.closed();
+        tokio::pin!(closed);
+        let early = timeout(Duration::from_millis(300), &mut closed).await;
+        assert!(early.is_err(), "the camera is still opening");
+        ayu.open.send(()).unwrap();
+        timeout(PATIENCE, closed).await.unwrap();
+        assert_eq!(ayu.released.try_recv(), Ok(()));
     }
 
     #[tokio::test(flavor = "multi_thread")]
