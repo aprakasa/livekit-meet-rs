@@ -1,7 +1,7 @@
 //! The second screen: name and devices.
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -11,7 +11,7 @@ use gpui_component::{Disableable, Sizable};
 use gpui_kit_assets::IconName;
 
 use meet_core::MeetingLink;
-use meet_rtc::{Background, CameraSource};
+use meet_rtc::{AudioDevice, Background, CameraSource};
 use meet_ui::theme;
 
 use crate::api::Services;
@@ -25,6 +25,8 @@ pub struct Ticket {
     pub token: String,
     pub passphrase: Option<String>,
     pub microphone: bool,
+    /// `None` leaves the choice to the system.
+    pub microphone_id: Option<String>,
     pub camera_on: bool,
     /// The camera to use whenever it is turned on.
     pub camera: Option<CameraSource>,
@@ -46,6 +48,8 @@ pub struct PreJoin {
     destination: Destination,
     name: Entity<InputState>,
     microphone: bool,
+    microphone_id: Option<String>,
+    microphones: Vec<AudioDevice>,
     camera_on: bool,
     camera: Option<CameraSource>,
     cameras: Vec<CameraSource>,
@@ -53,6 +57,7 @@ pub struct PreJoin {
     backgrounds: BackgroundTiles,
     error: Option<SharedString>,
     joining: Option<Task<()>>,
+    _list_microphones: Task<()>,
     _list_cameras: Task<()>,
     _subscription: Subscription,
 }
@@ -74,6 +79,14 @@ impl PreJoin {
             _ => {}
         });
 
+        let listing = services.runtime.spawn_blocking(meet_rtc::list_microphones);
+        let list_microphones = cx.spawn(async move |this, cx| {
+            let microphones = listing.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.microphones = microphones;
+                cx.notify();
+            });
+        });
         let listing = services.runtime.spawn_blocking(meet_rtc::list_cameras);
         let list_cameras = cx.spawn(async move |this, cx| {
             let cameras = listing.await.unwrap_or_default();
@@ -90,6 +103,8 @@ impl PreJoin {
             destination,
             name,
             microphone: true,
+            microphone_id: None,
+            microphones: Vec::new(),
             camera_on: false,
             camera: None,
             cameras: Vec::new(),
@@ -97,6 +112,7 @@ impl PreJoin {
             backgrounds: BackgroundTiles::new(),
             error: None,
             joining: None,
+            _list_microphones: list_microphones,
             _list_cameras: list_cameras,
             _subscription: subscription,
         }
@@ -121,6 +137,7 @@ impl PreJoin {
             token: String::new(),
             passphrase: None,
             microphone: self.microphone,
+            microphone_id: self.microphone_id.clone(),
             camera_on: self.camera_on,
             camera: self.camera.clone(),
             cameras: self.cameras.clone(),
@@ -178,63 +195,69 @@ impl PreJoin {
         } else {
             (IconName::VideoOff, "Camera off")
         };
+        let microphone = Button::new("microphone")
+            .flex_1()
+            .icon(mic_icon)
+            .label(mic_label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.microphone = !this.microphone;
+                cx.notify();
+            }));
+        let camera = Button::new("camera")
+            .flex_1()
+            .icon(camera_icon)
+            .label(camera_label)
+            .disabled(self.camera.is_none())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.camera_on = !this.camera_on;
+                cx.notify();
+            }));
+        let with_menu = |toggle: Button, menu: AnyElement| {
+            div().flex_1().flex().gap(px(2.)).child(toggle).child(menu)
+        };
         div()
             .flex()
             .gap(px(8.))
-            .child(
-                Button::new("microphone")
-                    .flex_1()
-                    .icon(mic_icon)
-                    .label(mic_label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.microphone = !this.microphone;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("camera")
-                    .flex_1()
-                    .icon(camera_icon)
-                    .label(camera_label)
-                    .disabled(self.camera.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.camera_on = !this.camera_on;
-                        cx.notify();
-                    })),
-            )
+            .child(with_menu(
+                microphone,
+                self.microphone_menu(cx).into_any_element(),
+            ))
+            .child(with_menu(camera, self.camera_menu(cx).into_any_element()))
     }
 
-    fn camera_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = match &self.camera {
-            Some(camera) => camera.name().to_owned(),
-            None => "Looking for cameras…".to_owned(),
-        };
-        let this = cx.weak_entity();
-        let cameras = self.cameras.clone();
-        let selected = self.camera.clone();
-        Button::new("camera-picker")
-            .w_full()
-            .label(label)
-            .dropdown_caret(true)
-            .disabled(self.cameras.is_empty())
-            .dropdown_menu(move |menu, _, _| {
-                cameras.iter().fold(menu, |menu, camera| {
-                    let this = this.clone();
-                    let choice = camera.clone();
-                    menu.item(
-                        PopupMenuItem::new(camera.name().to_owned())
-                            .checked(selected.as_ref() == Some(camera))
-                            .on_click(move |_, _, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.camera = Some(choice.clone());
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-            })
+    fn microphone_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let system_default = (None, "System default".to_owned());
+        let devices = self.microphones.iter();
+        let choices = std::iter::once(system_default)
+            .chain(devices.map(|device| (Some(device.id.clone()), device.name.clone())))
+            .collect();
+        let button = Button::new("microphones")
+            .tooltip("Microphones")
+            .disabled(self.microphones.is_empty());
+        device_menu(
+            button,
+            choices,
+            self.microphone_id.clone(),
+            cx,
+            |this, id| {
+                this.microphone_id = id;
+            },
+        )
     }
 
+    fn camera_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let choices = self
+            .cameras
+            .iter()
+            .map(|camera| (Some(camera.clone()), camera.name().to_owned()))
+            .collect();
+        let button = Button::new("cameras")
+            .tooltip("Cameras")
+            .disabled(self.cameras.is_empty());
+        device_menu(button, choices, self.camera.clone(), cx, |this, camera| {
+            this.camera = camera;
+        })
+    }
     fn background_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let choose = move |background, cx: &mut App| {
@@ -254,6 +277,35 @@ impl PreJoin {
             )
             .child(self.backgrounds.render(self.background, choose, cx))
     }
+}
+
+/// Lets the user choose one of the devices, which come with their names.
+fn device_menu<T: Clone + PartialEq + 'static>(
+    button: Button,
+    choices: Vec<(Option<T>, String)>,
+    selected: Option<T>,
+    cx: &mut Context<PreJoin>,
+    choose: fn(&mut PreJoin, Option<T>),
+) -> impl IntoElement + use<T> {
+    let this = cx.weak_entity();
+    button
+        .icon(IconName::ChevronDown)
+        .dropdown_menu(move |menu, _, _| {
+            choices.iter().fold(menu, |menu, (device, name)| {
+                let this = this.clone();
+                let choice = device.clone();
+                menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(selected == *device)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                choose(this, choice.clone());
+                                cx.notify();
+                            });
+                        }),
+                )
+            })
+        })
 }
 
 impl Render for PreJoin {
@@ -292,7 +344,6 @@ impl Render for PreJoin {
                     .child(heading)
                     .when(self.needs_name(), |this| this.child(Input::new(&self.name)))
                     .child(self.devices(cx))
-                    .child(self.camera_picker(cx))
                     .child(self.background_picker(cx))
                     .when_some(self.error.as_ref(), |this, error| {
                         this.child(error_text(error, cx))
