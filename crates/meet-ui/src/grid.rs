@@ -1,6 +1,9 @@
-//! Arranges equally sized 16:9 tiles.
+//! Arranges equally sized tiles.
 
-const ASPECT_RATIO: f32 = 16.0 / 9.0;
+// Tiles take the shape of the space they get, as cameras are cropped to fit. These
+// limits on width by height keep a 16:9 camera from losing too much of its picture.
+const NARROWEST: f32 = 1.0;
+const WIDEST: f32 = 2.0;
 
 /// The outcome of [`arrange`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,13 +18,19 @@ pub struct Grid {
     pub tile_height: f32,
 }
 
-/// The number of columns that makes `count` tiles as large as possible within
-/// `width` × `height`, with `gap` between them.
+impl Grid {
+    fn area(&self) -> f32 {
+        self.tile_width * self.tile_height
+    }
+}
+
+/// Makes `count` tiles as large as possible within `width` × `height`, with `gap`
+/// between them. They fill it unless that would make them very narrow or wide.
 ///
 /// # Examples
 /// ```
 /// let grid = meet_ui::grid::arrange(4, 1600.0, 900.0, 0.0);
-/// assert_eq!((grid.columns, grid.tile_width), (2, 800.0));
+/// assert_eq!((grid.columns, grid.tile_width, grid.tile_height), (2, 800.0, 450.0));
 /// ```
 #[must_use]
 pub fn arrange(count: usize, width: f32, height: f32, gap: f32) -> Grid {
@@ -32,17 +41,18 @@ pub fn arrange(count: usize, width: f32, height: f32, gap: f32) -> Grid {
             let available = |length: f32, tiles: usize| {
                 ((length - gap * to_f32(tiles - 1)) / to_f32(tiles)).max(0.0)
             };
-            let tile_width = available(width, columns).min(available(height, rows) * ASPECT_RATIO);
+            let (cell_width, cell_height) = (available(width, columns), available(height, rows));
+            let tile_width = cell_width.min(cell_height * WIDEST);
             Grid {
                 columns,
                 row_width: tile_width * to_f32(columns) + gap * to_f32(columns - 1),
                 tile_width,
-                tile_height: tile_width / ASPECT_RATIO,
+                tile_height: cell_height.min(cell_width / NARROWEST),
             }
         })
         // On a tie the fewest columns win.
         .reduce(|best, grid| {
-            if grid.tile_width > best.tile_width {
+            if grid.area() > best.area() {
                 grid
             } else {
                 best
@@ -99,6 +109,20 @@ mod tests {
             grid.row_width <= size.0 + 0.01 && height <= size.1 + 0.01,
             "{grid:?} with height {height} does not fit in {size:?}"
         );
+    }
+
+    #[rstest]
+    #[case::four_beside_the_chat(4, (868.0, 660.0), (430.0, 326.0))]
+    #[case::alone(1, (1184.0, 660.0), (1184.0, 660.0))]
+    #[case::not_too_narrow(1, (300.0, 900.0), (300.0, 300.0))]
+    #[case::not_too_wide(1, (1200.0, 300.0), (600.0, 300.0))]
+    fn arrange_should_fill_the_space_within_limits(
+        #[case] count: usize,
+        #[case] (width, height): (f32, f32),
+        #[case] expected: (f32, f32),
+    ) {
+        let grid = arrange(count, width, height, GAP);
+        assert_eq!((grid.tile_width, grid.tile_height), expected);
     }
 
     #[test]
