@@ -23,6 +23,10 @@ const FPS: u32 = 30;
 /// Far more than a working camera needs, even if it tries all formats.
 const OPENING_TIMEOUT: Duration = Duration::from_secs(30);
 const TURN_INTERVAL: Duration = Duration::from_millis(50);
+/// Longer than cameras take to adjust to the light.
+const BLACK_PATIENCE: Duration = Duration::from_secs(1);
+/// The brightest a colour gets in a picture that counts as black.
+const BLACK: u8 = 8;
 
 /// Held from before a camera is opened until it is released. Many systems allow
 /// only one user at a time. It is one lock for all cameras, because on Windows
@@ -111,6 +115,39 @@ fn wait_for_turn<'a>(in_use: &'a Mutex<()>, stop: &AtomicBool) -> Option<MutexGu
     None
 }
 
+/// Notices a camera that has sent nothing but black since it was opened. A webcam
+/// that had just been plugged in did so until it was opened again.
+struct BlackStart {
+    /// Unset once there was a picture, or the camera got its second chance.
+    opened: Option<Instant>,
+}
+
+impl BlackStart {
+    fn new(opened: Instant) -> Self {
+        Self {
+            opened: Some(opened),
+        }
+    }
+
+    /// Whether to open the camera again. Says so only once, as the lens may
+    /// simply be covered.
+    fn needs_reopening(&mut self, rgba: &[u8], now: Instant) -> bool {
+        let Some(opened) = self.opened else {
+            return false;
+        };
+        let is_black = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[..3].iter().all(|&colour| colour <= BLACK));
+        let is_stuck = is_black && now.duration_since(opened) >= BLACK_PATIENCE;
+        if !is_black || is_stuck {
+            self.opened = None;
+        }
+        is_stuck
+    }
+}
+
 /// Dropping the future cancels the start. The thread may notice only once the
 /// system has opened the camera; the next start waits for that.
 pub(crate) async fn start(
@@ -129,8 +166,16 @@ pub(crate) async fn start(
             let sink = ready.start(resolution.width(), resolution.height());
             let mut compositor = Compositor::default();
             let (mut frames, opened) = (0_u32, Instant::now());
+            let mut black_start = BlackStart::new(opened);
             while !sink.is_stopped() {
                 let mut image = camera.frame()?.decode_image::<RgbAFormat>()?;
+                if black_start.needs_reopening(&image, Instant::now()) {
+                    log::warn!("the camera sends only black, so it is opened again");
+                    // Has to be released first.
+                    drop(camera);
+                    camera = open(&index, &sink.stop)?;
+                    continue;
+                }
                 let (width, height) = image.dimensions();
                 let choice = *background.lock();
                 compositor.apply(choice, &mut image, (width, height))?;
@@ -241,6 +286,35 @@ mod tests {
     ) {
         let device = CameraInfo::new("Camera", "", id, CameraIndex::Index(2));
         assert_eq!(lasting_index(&device), expected);
+    }
+
+    const DARK: [u8; 8] = [0, 0, 0, 255, 8, 8, 8, 255];
+    const PICTURE: [u8; 8] = [0, 0, 0, 255, 0, 90, 0, 255];
+
+    /// What `BlackStart` says to frames that arrive so many milliseconds after
+    /// the camera was opened.
+    fn reopenings(frames: &[(u64, [u8; 8])]) -> Vec<bool> {
+        let opened = Instant::now();
+        let mut black_start = BlackStart::new(opened);
+        frames
+            .iter()
+            .map(|(after, rgba)| {
+                black_start.needs_reopening(rgba, opened + Duration::from_millis(*after))
+            })
+            .collect()
+    }
+
+    #[rstest]
+    #[case::only_black(&[(0, DARK), (999, DARK), (1000, DARK)], &[false, false, true])]
+    #[case::only_once(&[(1000, DARK), (1030, DARK), (9000, DARK)], &[true, false, false])]
+    #[case::picture(&[(0, PICTURE), (1000, PICTURE)], &[false, false])]
+    #[case::slow_exposure(&[(0, DARK), (500, PICTURE)], &[false, false])]
+    #[case::covered_later(&[(0, PICTURE), (5000, DARK)], &[false, false])]
+    fn black_start_should_reopen_a_camera_that_never_had_a_picture(
+        #[case] frames: &[(u64, [u8; 8])],
+        #[case] expected: &[bool],
+    ) {
+        assert_eq!(reopenings(frames), expected);
     }
 
     #[test]
