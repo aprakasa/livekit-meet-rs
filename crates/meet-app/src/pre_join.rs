@@ -132,30 +132,17 @@ impl PreJoin {
         if !self.can_join(cx) {
             return;
         }
-        let ticket = Ticket {
-            server_url: String::new(),
-            token: String::new(),
-            passphrase: None,
-            microphone: self.microphone,
-            microphone_id: self.microphone_id.clone(),
-            camera_on: self.camera_on,
-            camera: self.camera.clone(),
-            cameras: self.cameras.clone(),
-            background: self.background,
-            link: None,
-        };
         let link = match &self.destination {
             Destination::Custom {
                 server_url,
                 token,
                 passphrase,
             } => {
-                cx.emit(PreJoinEvent::Join(Box::new(Ticket {
-                    server_url: server_url.clone(),
-                    token: token.clone(),
+                let ticket = Ticket {
                     passphrase: passphrase.clone(),
-                    ..ticket
-                })));
+                    ..self.ticket(server_url.clone(), token.clone())
+                };
+                cx.emit(PreJoinEvent::Join(Box::new(ticket)));
                 return;
             }
             Destination::Meeting(link) => link.clone(),
@@ -170,11 +157,9 @@ impl PreJoin {
                 this.joining = None;
                 match result {
                     Ok(details) => cx.emit(PreJoinEvent::Join(Box::new(Ticket {
-                        server_url: details.server_url,
-                        token: details.participant_token,
                         passphrase: link.passphrase.clone(),
                         link: Some(link),
-                        ..ticket
+                        ..this.ticket(details.server_url, details.participant_token)
                     }))),
                     Err(err) => this.error = Some(err.to_string().into()),
                 }
@@ -184,6 +169,22 @@ impl PreJoin {
         cx.notify();
     }
 
+    /// Takes the devices as they are now. The user can still turn them off while
+    /// the server is being asked.
+    fn ticket(&self, server_url: String, token: String) -> Ticket {
+        Ticket {
+            server_url,
+            token,
+            passphrase: None,
+            microphone: self.microphone,
+            microphone_id: self.microphone_id.clone(),
+            camera_on: self.camera_on,
+            camera: self.camera.clone(),
+            cameras: self.cameras.clone(),
+            background: self.background,
+            link: None,
+        }
+    }
     fn devices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (mic_icon, mic_label) = if self.microphone {
             (IconName::Mic, "Microphone on")
