@@ -134,6 +134,10 @@ pub struct AudioDevices {
     pub microphones: Vec<AudioDevice>,
     /// Devices to play through.
     pub speakers: Vec<AudioDevice>,
+    /// The microphone in use, or `None` while the system decides.
+    pub microphone_id: Option<String>,
+    /// The speaker in use, or `None` while the system decides.
+    pub speaker_id: Option<String>,
 }
 
 /// Something the UI should react to.

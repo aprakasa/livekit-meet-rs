@@ -43,5 +43,40 @@ pub(crate) fn devices_of(audio: &PlatformAudio) -> AudioDevices {
                 name: device.name,
             })
             .collect(),
+        microphone_id: None,
+        speaker_id: None,
+    }
+}
+
+/// The device to use from now on: the chosen one, or else the first one left. The
+/// SDK cannot go back to the system's choice once a device was selected.
+pub(crate) fn remaining<'a>(chosen: &str, devices: &'a [AudioDevice]) -> Option<&'a AudioDevice> {
+    let is_chosen = |device: &&AudioDevice| device.id == chosen;
+    devices.iter().find(is_chosen).or(devices.first())
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::still_there(&["built-in", "headset"], Some("headset"))]
+    #[case::unplugged(&["built-in", "webcam"], Some("built-in"))]
+    #[case::none_left(&[], None)]
+    fn remaining_should_replace_only_an_unplugged_device(
+        #[case] ids: &[&str],
+        #[case] expected: Option<&str>,
+    ) {
+        let devices: Vec<AudioDevice> = ids
+            .iter()
+            .map(|id| AudioDevice {
+                id: (*id).to_owned(),
+                name: "Device".to_owned(),
+            })
+            .collect();
+        let device = remaining("headset", &devices);
+        assert_eq!(device.map(|device| device.id.as_str()), expected);
     }
 }

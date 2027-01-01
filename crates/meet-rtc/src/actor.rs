@@ -19,14 +19,14 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
-use crate::audio::devices_of;
+use crate::audio::{devices_of, remaining};
 use crate::background::{Background, SharedBackground};
 use crate::capture::camera::{self, CameraSource};
 use crate::capture::screen::{self, ScreenSource};
 use crate::capture::{Capture, CaptureError};
 use crate::model::{
-    CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent, ParticipantView, Quality,
-    Snapshot, Status,
+    AudioDevice, AudioDevices, CameraState, ChatEntry, Encryption, LocalMedia, MeetingEvent,
+    ParticipantView, Quality, Snapshot, Status,
 };
 use crate::video::VideoFeed;
 
@@ -74,6 +74,9 @@ pub enum Command {
     SelectMicrophone(String),
     /// Plays through the device with this id.
     SelectSpeaker(String),
+    /// Looks for audio devices that were plugged in or out, and replaces a chosen
+    /// one that is gone. The answer is a [`MeetingEvent::AudioDevices`].
+    RefreshAudioDevices,
     /// Sends a message to everyone.
     SendChat(String),
     /// Leaves the meeting.
@@ -161,6 +164,8 @@ async fn run(
         room,
         events,
         audio: None,
+        microphone_id: None,
+        speaker_id: None,
         microphone: None,
         open_camera,
         camera: None,
@@ -256,6 +261,9 @@ struct Actor {
     events: UnboundedSender<MeetingEvent>,
     /// Also plays the remote audio. `None` without usable audio devices.
     audio: Option<PlatformAudio>,
+    /// Unset until the user picks one.
+    microphone_id: Option<String>,
+    speaker_id: Option<String>,
     /// Published on first use, then muted and unmuted.
     microphone: Option<LocalAudioTrack>,
     open_camera: OpenCamera,
@@ -361,8 +369,17 @@ impl Actor {
                 self.starting_screen = source.map(|source| screen::start(source, failures).boxed());
                 Ok(())
             }
-            Command::SelectMicrophone(id) => self.select_microphone(&id),
-            Command::SelectSpeaker(id) => self.select_speaker(&id),
+            Command::SelectMicrophone(id) => {
+                let selected = self.select_microphone(&id);
+                self.list_audio_devices();
+                selected
+            }
+            Command::SelectSpeaker(id) => {
+                let selected = self.select_speaker(&id);
+                self.list_audio_devices();
+                selected
+            }
+            Command::RefreshAudioDevices => self.refresh_audio_devices(),
             Command::SendChat(text) => self.send_chat(text).await,
             Command::Leave => Ok(()),
         };
@@ -375,10 +392,57 @@ impl Actor {
     fn start_audio(&mut self) {
         match PlatformAudio::new() {
             Ok(audio) => {
-                self.emit(MeetingEvent::AudioDevices(devices_of(&audio)));
                 self.audio = Some(audio);
+                self.list_audio_devices();
             }
             Err(err) => self.warn(format!("Audio is not available: {err}")),
+        }
+    }
+
+    fn list_audio_devices(&self) {
+        if let Some(audio) = &self.audio {
+            self.emit(MeetingEvent::AudioDevices(AudioDevices {
+                microphone_id: self.microphone_id.clone(),
+                speaker_id: self.speaker_id.clone(),
+                ..devices_of(audio)
+            }));
+        }
+    }
+
+    fn refresh_audio_devices(&mut self) -> Result<(), CommandError> {
+        let Some(audio) = &self.audio else {
+            return Ok(());
+        };
+        let devices = devices_of(audio);
+        let microphone = match self.microphone_id.take() {
+            Some(id) => self.keep_microphone(id, &devices.microphones),
+            None => Ok(()),
+        };
+        let speaker = match self.speaker_id.take() {
+            Some(id) => self.keep_speaker(id, &devices.speakers),
+            None => Ok(()),
+        };
+        self.list_audio_devices();
+        microphone.and(speaker)
+    }
+
+    fn keep_microphone(&mut self, id: String, all: &[AudioDevice]) -> Result<(), CommandError> {
+        match remaining(&id, all) {
+            Some(device) if device.id != id => self.select_microphone(&device.id),
+            device => {
+                self.microphone_id = device.map(|_| id);
+                Ok(())
+            }
+        }
+    }
+
+    fn keep_speaker(&mut self, id: String, all: &[AudioDevice]) -> Result<(), CommandError> {
+        match remaining(&id, all) {
+            Some(device) if device.id != id => self.select_speaker(&device.id),
+            device => {
+                self.speaker_id = device.map(|_| id);
+                Ok(())
+            }
         }
     }
 
@@ -418,21 +482,24 @@ impl Actor {
         Ok(())
     }
 
-    fn select_microphone(&self, id: &str) -> Result<(), CommandError> {
+    fn select_microphone(&mut self, id: &str) -> Result<(), CommandError> {
         if let Some(audio) = &self.audio
             && let Some(device) = audio.recording_devices().find(|d| d.id.as_str() == id)
         {
             audio.switch_recording_device(&device.id)?;
             log::info!("the microphone is now {}", device.name);
+            self.microphone_id = Some(id.to_owned());
         }
         Ok(())
     }
 
-    fn select_speaker(&self, id: &str) -> Result<(), CommandError> {
+    fn select_speaker(&mut self, id: &str) -> Result<(), CommandError> {
         if let Some(audio) = &self.audio
             && let Some(device) = audio.playout_devices().find(|d| d.id.as_str() == id)
         {
             audio.switch_playout_device(&device.id)?;
+            log::info!("the speaker is now {}", device.name);
+            self.speaker_id = Some(id.to_owned());
         }
         Ok(())
     }
