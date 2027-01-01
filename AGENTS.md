@@ -83,6 +83,10 @@ Read the relevant chapter there when in doubt.
   `webrtc-sys` does not compile.
 - LiveKit's prebuilt WebRTC needs a recent MSVC: 14.44 (Visual Studio 2022 17.14) works, 14.37 fails
   with unresolved `__std_*` symbols.
+- On Linux, WebRTC's headers need clang 21. `.github/install-linux-deps.sh` installs it and all
+  libraries for Ubuntu 24.04.
+- On macOS, only a bundle may use the camera and the microphone, unless a terminal with access starts
+  the app. `crates/meet-app/macos/bundle.sh` builds one.
 - WebRTC is downloaded into `target` under an absolute path. After moving the repository, run
   `cargo clean`.
 - Keep `single_peer_connection` off. It multiplies ICE candidates by media sections, and LiveKit's
