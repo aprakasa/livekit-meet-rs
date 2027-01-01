@@ -5,6 +5,7 @@ mod api;
 #[cfg(target_os = "macos")]
 mod app_menu;
 mod appearance;
+mod background;
 mod home;
 mod meet_app;
 mod pre_join;

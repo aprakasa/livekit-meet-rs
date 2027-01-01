@@ -1,8 +1,8 @@
 //! The second screen: name and devices.
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -11,10 +11,11 @@ use gpui_component::{Disableable, Sizable};
 use gpui_kit_assets::IconName;
 
 use meet_core::MeetingLink;
-use meet_rtc::CameraSource;
+use meet_rtc::{Background, CameraSource};
 use meet_ui::theme;
 
 use crate::api::Services;
+use crate::background::{self, BackgroundTiles};
 use crate::home::{Destination, card, column, corner_menu, error_text};
 
 /// Everything needed to enter a room.
@@ -28,6 +29,8 @@ pub struct Ticket {
     /// The camera to use whenever it is turned on.
     pub camera: Option<CameraSource>,
     pub cameras: Vec<CameraSource>,
+    /// What others see behind the user, from the first frame on.
+    pub background: Background,
     /// Absent for custom servers, which have no link to share.
     pub link: Option<MeetingLink>,
 }
@@ -46,6 +49,8 @@ pub struct PreJoin {
     camera_on: bool,
     camera: Option<CameraSource>,
     cameras: Vec<CameraSource>,
+    background: Background,
+    backgrounds: BackgroundTiles,
     error: Option<SharedString>,
     joining: Option<Task<()>>,
     _list_cameras: Task<()>,
@@ -88,6 +93,8 @@ impl PreJoin {
             camera_on: false,
             camera: None,
             cameras: Vec::new(),
+            background: background::load(),
+            backgrounds: BackgroundTiles::new(),
             error: None,
             joining: None,
             _list_cameras: list_cameras,
@@ -117,6 +124,7 @@ impl PreJoin {
             camera_on: self.camera_on,
             camera: self.camera.clone(),
             cameras: self.cameras.clone(),
+            background: self.background,
             link: None,
         };
         let link = match &self.destination {
@@ -226,6 +234,26 @@ impl PreJoin {
                 })
             })
     }
+
+    fn background_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let choose = move |background, cx: &mut App| {
+            background::remember(background);
+            let _ = this.update(cx, |this, cx| {
+                this.background = background;
+                cx.notify();
+            });
+        };
+        column()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(theme::muted_text(cx))
+                    .child("Background"),
+            )
+            .child(self.backgrounds.render(self.background, choose, cx))
+    }
 }
 
 impl Render for PreJoin {
@@ -265,6 +293,7 @@ impl Render for PreJoin {
                     .when(self.needs_name(), |this| this.child(Input::new(&self.name)))
                     .child(self.devices(cx))
                     .child(self.camera_picker(cx))
+                    .child(self.background_picker(cx))
                     .when_some(self.error.as_ref(), |this, error| {
                         this.child(error_text(error, cx))
                     })

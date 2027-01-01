@@ -1,11 +1,9 @@
 //! The settings dialog: devices and what is behind the user.
 
-use std::sync::Arc;
-
 use gpui::{
-    App, AppContext, Context, Entity, Image, ImageFormat, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::DropdownMenu;
@@ -17,6 +15,8 @@ use meet_ui::theme;
 
 use super::{RoomView, camera_items, microphone_items, speaker_items};
 
+use crate::background::{self, BackgroundTiles};
+
 const WIDTH: f32 = 640.;
 const PREVIEW_HEIGHT: f32 = 180.;
 /// The dialog's title and margins, which the content has to leave room for.
@@ -24,7 +24,7 @@ const DIALOG_CHROME: f32 = 144.;
 
 struct Settings {
     room: WeakEntity<RoomView>,
-    backgrounds: Vec<(Background, Option<Arc<Image>>)>,
+    backgrounds: BackgroundTiles,
     _room_changes: Subscription,
 }
 
@@ -41,15 +41,9 @@ pub fn open(room: &Entity<RoomView>, window: &mut Window, cx: &mut App) {
 
 impl Settings {
     fn new(room: &Entity<RoomView>, cx: &mut Context<Self>) -> Self {
-        let picture = |background: Background| {
-            let bytes = background.picture()?.to_vec();
-            Some(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)))
-        };
         Self {
             room: room.downgrade(),
-            backgrounds: Background::ALL
-                .map(|background| (background, picture(background)))
-                .into(),
+            backgrounds: BackgroundTiles::new(),
             _room_changes: cx.observe(room, |_, _, cx| cx.notify()),
         }
     }
@@ -82,52 +76,14 @@ impl Settings {
     }
 
     fn background_tiles(&self, selected: Background, cx: &App) -> impl IntoElement {
-        let tiles = self.backgrounds.iter().map(|(background, picture)| {
-            let background = *background;
-            let is_selected = background == selected;
-            let room = self.room.clone();
-            div()
-                .id(background.name())
-                .relative()
-                .w(px(96.))
-                .h(px(60.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .rounded(px(8.))
-                .border_2()
-                .border_color(if is_selected {
-                    theme::accent(cx)
-                } else {
-                    theme::border(cx)
-                })
-                .bg(theme::surface(cx))
-                .cursor_pointer()
-                .children(picture.clone().map(|picture| {
-                    img(picture)
-                        .absolute()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                }))
-                .child(
-                    div()
-                        .relative()
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(gpui::black().opacity(0.6))
-                        .text_color(gpui::white())
-                        .text_size(px(12.))
-                        .child(background.name()),
-                )
-                .on_click(move |_, _, cx| {
-                    let _ = room.update(cx, |room, _| {
-                        room.meeting.send(Command::SetBackground(background));
-                    });
-                })
-        });
-        div().flex().flex_wrap().gap(px(8.)).children(tiles)
+        let room = self.room.clone();
+        let choose = move |background, cx: &mut App| {
+            background::remember(background);
+            let _ = room.update(cx, |room, _| {
+                room.meeting.send(Command::SetBackground(background));
+            });
+        };
+        self.backgrounds.render(selected, choose, cx)
     }
 
     fn camera(&self, room: &RoomView) -> impl IntoElement {
