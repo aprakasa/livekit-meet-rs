@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use rand::Rng;
+use rand::RngExt;
 use url::Url;
 
 /// Characters `encodeURIComponent` leaves as they are.

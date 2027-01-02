@@ -4631,7 +4631,7 @@ name = "meet-core"
 version = "0.1.0"
 dependencies = [
  "percent-encoding",
- "rand 0.9.5",
+ "rand 0.10.5",
  "rstest",
  "serde",
  "serde_json",
