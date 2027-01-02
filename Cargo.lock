@@ -4602,7 +4602,7 @@ dependencies = [
 
 [[package]]
 name = "meet-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -4628,7 +4628,7 @@ dependencies = [
 
 [[package]]
 name = "meet-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "percent-encoding",
  "rand 0.10.5",
@@ -4641,7 +4641,7 @@ dependencies = [
 
 [[package]]
 name = "meet-rtc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "env_logger",
  "futures",
@@ -4660,7 +4660,7 @@ dependencies = [
 
 [[package]]
 name = "meet-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui-component",
